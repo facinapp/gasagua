@@ -1,0 +1,396 @@
+/**
+ * Rotas do dono — painel, PIN, pedidos, produtos, clientes, caixa.
+ */
+import { Hono } from "hono";
+import { get, query, run } from "../db.ts";
+import { tenantId } from "../lib/tenancy.ts";
+import {
+  requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin,
+  ownerHasPin, accessConfigured,
+} from "../lib/auth.ts";
+import { getSettings } from "../lib/settings.ts";
+import {
+  canTransition, caixaDoDia, resumoDoDia, getPedido, listPedidoItens,
+  devolverEstoque, isValidFormaPagamento, applyStockDecrement,
+} from "../lib/pedidos.ts";
+import { createPedido } from "../lib/create-pedido.ts";
+import { carregarPedidoFila, gerarFilaParaPedido, cancelarFilaPendente } from "../lib/lembretes.ts";
+import { recorrenciaCliente } from "../lib/retencao.ts";
+import { buildPixPayload } from "../lib/pix.ts";
+import { ensureSeeded } from "../seed.ts";
+
+export const ownerRoutes = new Hono();
+
+function todayISO(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+async function guard(c: Parameters<typeof requireOwner>[0]) {
+  return requireOwner(c);
+}
+
+ownerRoutes.post("/api/owner/setup", async (c) => {
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const result = await setupOwnerPin(c, tenant, String(body?.pin ?? ""));
+  if (!result.ok) {
+    const status = result.error?.includes("já criado") ? 409 : 400;
+    return c.json({ error: result.error }, status);
+  }
+  return c.json({ ok: true });
+});
+
+ownerRoutes.post("/api/owner/login", async (c) => {
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
+  if (!result.ok) return c.json({ error: result.error }, 401);
+  return c.json({ ok: true, token: result.token, tenant });
+});
+
+ownerRoutes.get("/api/owner/status", async (c) => {
+  const tenant = tenantId(c);
+  const hasPin = await ownerHasPin(c, tenant);
+  return c.json({ tenant, hasPin, accessConfigured: accessConfigured(c) });
+});
+
+ownerRoutes.get("/api/owner/me", async (c) => {
+  const owner = await requireOwnerStrict(c);
+  if (!owner) return c.json({ error: "Login necessário." }, 401);
+  return c.json({ tenant: owner.tenant, email: owner.email ?? null, iss: owner.iss ?? null });
+});
+
+ownerRoutes.get("/api/owner/resumo", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  const data = c.req.query("data") ?? todayISO();
+  const resumo = await resumoDoDia(tenant, data);
+  const settings = await getSettings(tenant);
+  return c.json({
+    ...resumo,
+    shopName: settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "Gás e Água Piloto",
+  });
+});
+
+ownerRoutes.get("/api/owner/caixa", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const data = c.req.query("data") ?? todayISO();
+  return c.json(await caixaDoDia(tenant, data));
+});
+
+ownerRoutes.post("/api/owner/caixa", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as {
+    tipo?: string; forma_pagamento?: string; valor?: number; descricao?: string; data?: string;
+  } | null;
+  if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  const tipo = body.tipo === "saida" ? "saida" : "entrada";
+  const valor = Number(body.valor ?? 0);
+  if (!(valor > 0)) return c.json({ error: "Informe um valor maior que zero." }, 400);
+  const forma = String(body.forma_pagamento ?? "dinheiro");
+  const data = body.data ?? todayISO();
+  const inserted = await run(
+    `INSERT INTO caixa_movimentos (tenant_id, data, tipo, forma_pagamento, valor, descricao)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [tenant, data, tipo, forma, valor, String(body.descricao ?? "").trim()],
+  );
+  return c.json({ ok: true, id: inserted.lastInsertRowid }, 201);
+});
+
+ownerRoutes.get("/api/owner/pedidos", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  const status = c.req.query("status");
+  const data = c.req.query("data");
+  let sql = `SELECT p.*, c.name as cliente_name, c.phone as cliente_phone
+             FROM pedidos p LEFT JOIN clientes c ON c.id = p.cliente_id AND c.tenant_id = p.tenant_id
+             WHERE p.tenant_id = ?`;
+  const params: unknown[] = [tenant];
+  if (status) { sql += " AND p.status = ?"; params.push(status); }
+  if (data) { sql += " AND date(p.created_at) = ?"; params.push(data); }
+  sql += " ORDER BY p.id DESC LIMIT 100";
+  return c.json({ pedidos: await query(sql, params) });
+});
+
+ownerRoutes.get("/api/owner/pedidos/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const pedido = await getPedido(tenant, id);
+  if (!pedido) return c.json({ error: "Pedido não encontrado." }, 404);
+  const itens = await listPedidoItens(tenant, id);
+  return c.json({ pedido, itens });
+});
+
+ownerRoutes.post("/api/owner/pedidos", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  const result = await createPedido(tenant, {
+    nome: String(body.nome ?? ""),
+    telefone: String(body.telefone ?? ""),
+    tipo_entrega: String(body.tipo_entrega ?? "entrega"),
+    endereco: body.endereco as string | undefined,
+    bairro: body.bairro as string | undefined,
+    forma_pagamento: String(body.forma_pagamento ?? ""),
+    observacoes: body.observacoes as string | undefined,
+    itens: ((body.itens as Array<{ produto_id?: number; quantidade?: number }>) ?? []).map((i) => ({
+      produto_id: Number(i.produto_id ?? 0),
+      quantidade: Number(i.quantidade ?? 0),
+    })),
+    origem: "painel",
+  });
+  if (!result.ok) return c.json({ error: result.error }, result.status as 400 | 409);
+  const settings = await getSettings(tenant);
+  const shopName = settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "Gás e Água Piloto";
+  const fila = await carregarPedidoFila(tenant, Number(result.pedido.id));
+  if (fila) await gerarFilaParaPedido(tenant, fila, shopName);
+  return c.json(result, 201);
+});
+
+ownerRoutes.patch("/api/owner/pedidos/:id/status", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const body = await c.req.json().catch(() => null) as {
+    status?: string; forma_pagamento?: string; pagamento_confirmado?: boolean;
+  } | null;
+  const pedido = await getPedido(tenant, id) as { status: string; forma_pagamento: string } | null;
+  if (!pedido) return c.json({ error: "Pedido não encontrado." }, 404);
+  const next = String(body?.status ?? "");
+  if (!canTransition(pedido.status, next)) {
+    return c.json({ error: `Não dá para ir de ${pedido.status} para ${next}.` }, 400);
+  }
+  if (next === "entregue") {
+    const forma = body?.forma_pagamento || pedido.forma_pagamento;
+    if (!isValidFormaPagamento(forma)) {
+      return c.json({ error: "Informe a forma de pagamento para entregar." }, 400);
+    }
+    await run(
+      `UPDATE pedidos SET status = ?, forma_pagamento = ?, pagamento_confirmado = 1,
+       updated_at = datetime('now') WHERE tenant_id = ? AND id = ?`,
+      [next, forma, tenant, id],
+    );
+    await cancelarFilaPendente(tenant, id);
+  } else if (next === "cancelado") {
+    await devolverEstoque(tenant, id);
+    await run(
+      `UPDATE pedidos SET status = 'cancelado', updated_at = datetime('now')
+       WHERE tenant_id = ? AND id = ?`,
+      [tenant, id],
+    );
+    await cancelarFilaPendente(tenant, id);
+  } else {
+    await run(
+      `UPDATE pedidos SET status = ?, updated_at = datetime('now')
+       WHERE tenant_id = ? AND id = ?`,
+      [next, tenant, id],
+    );
+  }
+  return c.json({ pedido: await getPedido(tenant, id) });
+});
+
+ownerRoutes.get("/api/owner/produtos", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  return c.json({
+    produtos: await query(
+      "SELECT * FROM produtos WHERE tenant_id = ? ORDER BY category, name",
+      [tenant],
+    ),
+  });
+});
+
+ownerRoutes.post("/api/owner/produtos", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || !String(body.name ?? "").trim()) {
+    return c.json({ error: "Informe o nome do produto." }, 400);
+  }
+  const inserted = await run(
+    `INSERT INTO produtos (tenant_id, name, description, category, price, cost, stock, low_stock_alert, unit, active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+    [
+      tenant,
+      String(body.name).trim(),
+      String(body.description ?? "").trim(),
+      String(body.category ?? "").trim(),
+      Number(body.price ?? 0),
+      Number(body.cost ?? 0),
+      Number(body.stock ?? 0),
+      Number(body.low_stock_alert ?? 5),
+      String(body.unit ?? "un"),
+    ],
+  );
+  return c.json({ id: inserted.lastInsertRowid }, 201);
+});
+
+ownerRoutes.patch("/api/owner/produtos/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const existing = await get("SELECT id FROM produtos WHERE tenant_id = ? AND id = ?", [tenant, id]);
+  if (!existing) return c.json({ error: "Produto não encontrado." }, 404);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  await run(
+    `UPDATE produtos SET
+       name = COALESCE(?, name), description = COALESCE(?, description),
+       category = COALESCE(?, category), price = COALESCE(?, price),
+       cost = COALESCE(?, cost), stock = COALESCE(?, stock),
+       low_stock_alert = COALESCE(?, low_stock_alert), unit = COALESCE(?, unit),
+       active = COALESCE(?, active), updated_at = datetime('now')
+     WHERE tenant_id = ? AND id = ?`,
+    [
+      body.name !== undefined ? String(body.name) : null,
+      body.description !== undefined ? String(body.description) : null,
+      body.category !== undefined ? String(body.category) : null,
+      body.price !== undefined ? Number(body.price) : null,
+      body.cost !== undefined ? Number(body.cost) : null,
+      body.stock !== undefined ? Number(body.stock) : null,
+      body.low_stock_alert !== undefined ? Number(body.low_stock_alert) : null,
+      body.unit !== undefined ? String(body.unit) : null,
+      body.active !== undefined ? (body.active ? 1 : 0) : null,
+      tenant, id,
+    ],
+  );
+  return c.json({ produto: await get("SELECT * FROM produtos WHERE tenant_id = ? AND id = ?", [tenant, id]) });
+});
+
+ownerRoutes.post("/api/owner/produtos/:id/estoque", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const body = await c.req.json().catch(() => null) as { delta?: number } | null;
+  const produto = await get<{ stock: number }>(
+    "SELECT stock FROM produtos WHERE tenant_id = ? AND id = ?", [tenant, id],
+  );
+  if (!produto) return c.json({ error: "Produto não encontrado." }, 404);
+  const delta = Number(body?.delta ?? 0);
+  if (!Number.isInteger(delta) || delta === 0) {
+    return c.json({ error: "Informe a quantidade (positiva ou negativa)." }, 400);
+  }
+  if (delta < 0) {
+    const next = applyStockDecrement(produto.stock, Math.abs(delta));
+    if (next === null) return c.json({ error: "Estoque insuficiente." }, 409);
+    await run(
+      "UPDATE produtos SET stock = ?, updated_at = datetime('now') WHERE tenant_id = ? AND id = ?",
+      [next, tenant, id],
+    );
+    return c.json({ stock: next });
+  }
+  const next = produto.stock + delta;
+  await run(
+    "UPDATE produtos SET stock = ?, updated_at = datetime('now') WHERE tenant_id = ? AND id = ?",
+    [next, tenant, id],
+  );
+  return c.json({ stock: next });
+});
+
+ownerRoutes.get("/api/owner/clientes", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  const clientes = await query(
+    "SELECT * FROM clientes WHERE tenant_id = ? ORDER BY name",
+    [tenant],
+  );
+  const withRec: unknown[] = [];
+  for (const cl of clientes as Array<{ id: number }>) {
+    const rec = await recorrenciaCliente(tenant, cl.id);
+    withRec.push({ ...cl, ...rec });
+  }
+  return c.json({ clientes: withRec });
+});
+
+ownerRoutes.patch("/api/owner/clientes/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const existing = await get("SELECT id FROM clientes WHERE tenant_id = ? AND id = ?", [tenant, id]);
+  if (!existing) return c.json({ error: "Cliente não encontrado." }, 404);
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  await run(
+    `UPDATE clientes SET
+       name = COALESCE(?, name), phone = COALESCE(?, phone),
+       endereco = COALESCE(?, endereco), bairro = COALESCE(?, bairro),
+       nao_receber_whatsapp = COALESCE(?, nao_receber_whatsapp),
+       updated_at = datetime('now')
+     WHERE tenant_id = ? AND id = ?`,
+    [
+      body.name !== undefined ? String(body.name) : null,
+      body.phone !== undefined ? String(body.phone) : null,
+      body.endereco !== undefined ? String(body.endereco) : null,
+      body.bairro !== undefined ? String(body.bairro) : null,
+      body.nao_receber_whatsapp !== undefined ? (body.nao_receber_whatsapp ? 1 : 0) : null,
+      tenant, id,
+    ],
+  );
+  return c.json({ cliente: await get("SELECT * FROM clientes WHERE tenant_id = ? AND id = ?", [tenant, id]) });
+});
+
+ownerRoutes.get("/api/owner/bairros", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  await ensureSeeded();
+  const tenant = tenantId(c);
+  return c.json({
+    bairros: await query("SELECT * FROM bairros WHERE tenant_id = ? ORDER BY nome", [tenant]),
+  });
+});
+
+ownerRoutes.post("/api/owner/bairros", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const body = await c.req.json().catch(() => null) as { nome?: string; taxa_entrega?: number } | null;
+  if (!body?.nome?.trim()) return c.json({ error: "Informe o nome do bairro." }, 400);
+  const inserted = await run(
+    "INSERT INTO bairros (tenant_id, nome, taxa_entrega) VALUES (?, ?, ?)",
+    [tenant, body.nome.trim(), Number(body.taxa_entrega ?? 0)],
+  );
+  return c.json({ id: inserted.lastInsertRowid }, 201);
+});
+
+ownerRoutes.patch("/api/owner/bairros/:id", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  await run(
+    `UPDATE bairros SET
+       nome = COALESCE(?, nome), taxa_entrega = COALESCE(?, taxa_entrega),
+       ativo = COALESCE(?, ativo), updated_at = datetime('now')
+     WHERE tenant_id = ? AND id = ?`,
+    [
+      body.nome !== undefined ? String(body.nome) : null,
+      body.taxa_entrega !== undefined ? Number(body.taxa_entrega) : null,
+      body.ativo !== undefined ? (body.ativo ? 1 : 0) : null,
+      tenant, id,
+    ],
+  );
+  return c.json({ bairro: await get("SELECT * FROM bairros WHERE tenant_id = ? AND id = ?", [tenant, id]) });
+});
+
+ownerRoutes.get("/api/owner/pix", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const chave = c.env?.FACIN_PIX_CHAVE as string | undefined;
+  const nome = c.env?.FACIN_PIX_NOME as string | undefined;
+  const cidade = c.env?.FACIN_PIX_CIDADE as string | undefined;
+  const valor = Number(c.req.query("valor") ?? 0);
+  const txid = c.req.query("txid") ?? "FACIN";
+  if (!chave || !nome || !cidade) {
+    return c.json({ configurado: false, payload: "" });
+  }
+  return c.json({
+    configurado: true,
+    payload: buildPixPayload({ chave, nome, cidade, valor, txid }),
+  });
+});
