@@ -1,0 +1,24 @@
+/**
+ * Identificadores de pedido — `PED-N` (PED-1, PED-2, ...).
+ *
+ * O contador vive em `_meta` (pedido_counter) e é incrementado por
+ * pedido criado; o prefixo vive em `_meta` (pedido_prefix).
+ */
+import { get, run } from "../db.ts";
+
+/** Próximo identificador de pedido para o tenant. */
+export async function nextPedidoIdentifier(): Promise<string> {
+  const row = await get<{ value: string }>(
+    "SELECT value FROM _meta WHERE key = 'pedido_prefix'",
+  );
+  const prefix = row?.value || "PED";
+  const counter = await get<{ value: string }>(
+    "SELECT value FROM _meta WHERE key = 'pedido_counter'",
+  );
+  const next = (Number(counter?.value ?? 0) || 0) + 1;
+  await run(
+    "INSERT INTO _meta (key, value) VALUES ('pedido_counter', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    [String(next)],
+  );
+  return `${prefix}-${next}`;
+}
