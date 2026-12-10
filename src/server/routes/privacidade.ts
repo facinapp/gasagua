@@ -36,7 +36,7 @@ export const PRIVACIDADE_HTML = `<!doctype html>
 <main>
   <p class="marca">facin.app</p>
   <h1>Política de Privacidade</h1>
-  <p>gasagua.facin.app é a plataforma de pedidos e entrega para gás e água.</p>
+  <p>gasagua.facin.app é o lugar de pedidos e entrega para gás e água.</p>
 
   <h2>Dados que coletamos</h2>
   <ul>

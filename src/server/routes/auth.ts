@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import { get, run } from "../db.ts";
 import { tenantId, slugifyTenant, isValidTenantSlug } from "../lib/tenancy.ts";
 import { verifyAccessRequest } from "../lib/access.ts";
+import { requireOwner } from "../lib/auth.ts";
 import { signOwnerToken, hashPin, verifyPin } from "../lib/owner-crypto.ts";
 import { seedTenant } from "../seed.ts";
 
@@ -136,6 +137,33 @@ authRoutes.post("/api/auth/access/cadastro", async (c) => {
   const nome = String(body?.nome_empresa ?? "").trim() || access.email.split("@")[0];
   const { tenant, created } = await findOrCreateTenantForEmail(access.email.toLowerCase(), nome);
   return c.json({ ok: true, token: await issueToken(tenant), tenant, created });
+});
+
+authRoutes.post("/api/auth/senha", async (c) => {
+  const owner = await requireOwner(c);
+  if (!owner) return c.json({ error: "Login necessário." }, 401);
+  const body = await c.req.json().catch(() => null) as { email?: string; senha?: string } | null;
+  const email = String(body?.email ?? "").trim().toLowerCase();
+  const senha = String(body?.senha ?? "");
+  if (!EMAIL_RE.test(email)) return c.json({ error: "Informe um e-mail válido." }, 400);
+  if (senha.length < 6) return c.json({ error: "A senha precisa ter ao menos 6 caracteres." }, 400);
+  const conta = await get<{ tenant_id: string }>(
+    "SELECT tenant_id FROM tenant_contas WHERE email = ?",
+    [email],
+  ).catch(() => null);
+  if (conta && conta.tenant_id !== owner.tenant) {
+    return c.json({ error: "Este e-mail já está em outra empresa." }, 409);
+  }
+  const hash = await hashPin(senha);
+  if (conta) {
+    await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ?", [hash, email]);
+  } else {
+    await run(
+      "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub) VALUES (?, ?, ?, ?, '')",
+      [owner.tenant, email, email, hash],
+    );
+  }
+  return c.json({ ok: true });
 });
 
 authRoutes.post("/api/auth/slug", async (c) => {

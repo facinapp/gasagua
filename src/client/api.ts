@@ -27,20 +27,57 @@ export function getTenant(): string | null {
   }
 }
 
+export function tenantQuery(): string {
+  const tenant = getTenant();
+  return tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
+}
+
+/** Mensagem para a tela. Nunca deixa inglês cru aparecer. */
+export function mensagemDeErro(err: unknown, fallback = "Não foi possível concluir. Tente de novo."): string {
+  const raw = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const texto = raw.trim();
+  if (!texto) return fallback;
+  const conhecidos: Record<string, string> = {
+    "Failed to fetch": "Sem conexão. Tente de novo.",
+    "Load failed": "Sem conexão. Tente de novo.",
+    "NetworkError when attempting to fetch resource.": "Sem conexão. Tente de novo.",
+    "Unexpected end of JSON input": "Resposta inválida. Tente de novo.",
+    "Unexpected token": "Resposta inválida. Tente de novo.",
+  };
+  if (conhecidos[texto]) return conhecidos[texto];
+  if (/^(TypeError|SyntaxError|NetworkError|AbortError)\b/.test(texto)) return fallback;
+  if (/\b(failed|invalid|unauthorized|forbidden|not found|unexpected|internal server|network error)\b/i.test(texto)
+    && !/[áàâãéêíóôõúç]/i.test(texto)) {
+    return fallback;
+  }
+  return texto;
+}
+
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
   const token = getToken();
   const tenant = getTenant();
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (token) headers.authorization = `Bearer ${token}`;
   if (tenant) headers["x-facin-tenant"] = tenant;
-  const res = await fetch(path, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (err) {
+    throw new Error(mensagemDeErro(err, "Sem conexão. Tente de novo."));
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Erro ${res.status}`);
+    const server = (data as { error?: string }).error;
+    if (server) throw new Error(mensagemDeErro(server));
+    if (res.status === 401) throw new Error("Login necessário.");
+    if (res.status === 403) throw new Error("Sem permissão para esta empresa.");
+    if (res.status === 404) throw new Error("Não encontrado.");
+    if (res.status === 409) throw new Error("Não foi possível salvar. Já existe um registro assim.");
+    throw new Error("Não foi possível concluir. Tente de novo.");
   }
   return data as T;
 }
@@ -100,6 +137,49 @@ export interface PedidoItem {
   quantidade: number;
   preco_unitario: number;
   produto_name?: string;
+}
+
+export interface Loja {
+  tenant: string;
+  nome: string;
+  whatsapp: string;
+  endereco: string;
+  horarios: Record<string, { aberto: boolean; inicio: string; fim: string }> | null;
+  pix?: { configurado: boolean };
+}
+
+export interface Settings {
+  nome: string;
+  whatsapp: string;
+  endereco: string;
+  retorno_dias: number;
+  estoque_alerta_padrao: number;
+  horarios: Record<string, { aberto: boolean; inicio: string; fim: string }>;
+}
+
+export interface CaixaMovimento {
+  id: number;
+  tipo: string;
+  forma_pagamento: string;
+  valor: number;
+  descricao: string;
+}
+
+export interface Caixa {
+  saldo: number;
+  total_entradas: number;
+  total_saidas: number;
+  pedidos_entregues: number;
+  por_forma: Record<string, number>;
+  movimentos?: CaixaMovimento[];
+}
+
+export interface Resumo {
+  shopName?: string;
+  total_pedidos?: number;
+  por_status?: Record<string, number>;
+  estoque_baixo?: Produto[];
+  caixa?: { saldo?: number };
 }
 
 export interface FilaItem {

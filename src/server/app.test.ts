@@ -3,6 +3,25 @@ import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
 
+async function entrar(
+  req: ReturnType<typeof setup>["req"],
+  pin = "1357",
+): Promise<Record<string, string>> {
+  const criado = await req("/api/owner/setup", {
+    method: "POST",
+    body: JSON.stringify({ pin }),
+  });
+  if (criado.res.status !== 200 && criado.res.status !== 409) {
+    throw new Error(`PIN ${criado.res.status} ${JSON.stringify(criado.body)}`);
+  }
+  const login = await req("/api/owner/login", {
+    method: "POST",
+    body: JSON.stringify({ pin }),
+  });
+  if (login.res.status !== 200) throw new Error(JSON.stringify(login.body));
+  return { authorization: `Bearer ${login.body.token as string}` };
+}
+
 function setup(envExtra: Record<string, unknown> = {}) {
   const { db } = makeTestDb();
   const app = createApp();
@@ -105,12 +124,13 @@ test("API: estoque insuficiente responde 409 e não cria pedido", async () => {
 
 test("API: cancelamento devolve itens ao estoque", async () => {
   const { req } = setup();
+  const auth = await entrar(req);
   const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
   const id = created.body.pedido.id;
   const stockMeio = (await req("/api/public/produtos")).body.produtos.find((p: any) => p.id === 1).stock;
   const cancel = await req(`/api/owner/pedidos/${id}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "cancelado" }),
-  });
+  }, auth);
   assert.equal(cancel.res.status, 200);
   assert.equal(cancel.body.pedido.status, "cancelado");
   const stockFim = (await req("/api/public/produtos")).body.produtos.find((p: any) => p.id === 1).stock;
@@ -119,6 +139,7 @@ test("API: cancelamento devolve itens ao estoque", async () => {
 
 test("API: transições de status até entregue e caixa do dia", async () => {
   const { req } = setup();
+  const auth = await entrar(req);
   const created = await req("/api/public/pedidos", {
     method: "POST",
     body: PEDIDO({ forma_pagamento: "dinheiro" }),
@@ -126,21 +147,21 @@ test("API: transições de status até entregue e caixa do dia", async () => {
   const id = created.body.pedido.id;
   assert.equal((await req(`/api/owner/pedidos/${id}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "em_preparo" }),
-  })).res.status, 200);
+  }, auth)).res.status, 200);
   assert.equal((await req(`/api/owner/pedidos/${id}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "em_rota" }),
-  })).res.status, 200);
+  }, auth)).res.status, 200);
   const entregue = await req(`/api/owner/pedidos/${id}/status`, {
     method: "PATCH",
     body: JSON.stringify({ status: "entregue", forma_pagamento: "dinheiro" }),
-  });
+  }, auth);
   assert.equal(entregue.res.status, 200);
   assert.equal(entregue.body.pedido.status, "entregue");
   const salto = await req(`/api/owner/pedidos/${id}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "em_preparo" }),
-  });
+  }, auth);
   assert.equal(salto.res.status, 400);
-  const caixa = await req("/api/owner/caixa");
+  const caixa = await req("/api/owner/caixa", undefined, auth);
   assert.ok(caixa.body.saldo >= 110);
   assert.equal(caixa.body.pedidos_entregues, 1);
 });
@@ -163,17 +184,17 @@ test("API: isolamento de tenant — pedido de A não aparece em B", async () => 
     authorization: `Bearer ${cad.body.token}`,
   });
   assert.equal(pedidosB.body.pedidos.length, 0);
-  const pedidosA = await req("/api/owner/pedidos");
+  const authA = await entrar(req);
+  const pedidosA = await req("/api/owner/pedidos", undefined, authA);
   assert.ok(pedidosA.body.pedidos.length >= 1);
 });
 
-test("API: PIN setup, login e modo piloto", async () => {
+test("API: PIN setup, login e rota fechada sem token", async () => {
   const { req } = setup();
   const status0 = await req("/api/owner/status");
   assert.equal(status0.body.hasPin, false);
-  // Modo piloto aberto: resumo sem token
   const resumo = await req("/api/owner/resumo");
-  assert.equal(resumo.res.status, 200);
+  assert.equal(resumo.res.status, 401);
   const setupPin = await req("/api/owner/setup", {
     method: "POST", body: JSON.stringify({ pin: "1234" }),
   });
@@ -201,7 +222,8 @@ test("API: PIN setup, login e modo piloto", async () => {
 
 test("API: configurações de expediente e retorno", async () => {
   const { req } = setup();
-  const get = await req("/api/settings");
+  const auth = await entrar(req);
+  const get = await req("/api/settings", undefined, auth);
   assert.equal(get.res.status, 200);
   assert.equal(get.body.horarios["0"].aberto, false);
   const put = await req("/api/settings", {
@@ -213,14 +235,14 @@ test("API: configurações de expediente e retorno", async () => {
       retorno_dias: 45,
       horarios: get.body.horarios,
     }),
-  });
+  }, auth);
   assert.equal(put.res.status, 200);
   assert.equal(put.body.nome, "Gas do Centro");
   assert.equal(put.body.retorno_dias, 45);
   const bad = await req("/api/settings", {
     method: "PUT",
     body: JSON.stringify({ retorno_dias: 999, horarios: get.body.horarios }),
-  });
+  }, auth);
   assert.equal(bad.res.status, 400);
 });
 
@@ -250,26 +272,27 @@ test("API: cadastro multi-tenant e troca de slug", async () => {
 
 test("API: fila WhatsApp, opt-out e Hora de voltar", async () => {
   const { req } = setup();
+  const auth = await entrar(req);
   const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
-  const fila = await req("/api/lembretes/fila");
+  const fila = await req("/api/lembretes/fila", undefined, auth);
   assert.ok(fila.body.fila.length >= 1);
   assert.ok(fila.body.fila[0].whatsapp_link.includes("wa.me"));
   const clienteId = created.body.pedido.cliente_id;
   await req(`/api/owner/clientes/${clienteId}`, {
     method: "PATCH",
     body: JSON.stringify({ nao_receber_whatsapp: true }),
-  });
+  }, auth);
   // Novo pedido com mesmo telefone: fila não inclui opt-out
   await req("/api/public/pedidos", {
     method: "POST",
     body: PEDIDO({ itens: [{ produto_id: 3, quantidade: 1 }] }),
   });
-  const fila2 = await req("/api/lembretes/fila");
+  const fila2 = await req("/api/lembretes/fila", undefined, auth);
   assert.ok(fila2.body.fila.every((f: any) => f.cliente_phone !== "(81) 99999-8888" || f.id === fila.body.fila[0].id));
   // marcar enviado
-  const enviado = await req(`/api/lembretes/fila/${fila.body.fila[0].id}/enviado`, { method: "POST" });
+  const enviado = await req(`/api/lembretes/fila/${fila.body.fila[0].id}/enviado`, { method: "POST" }, auth);
   assert.equal(enviado.res.status, 200);
-  const voltar = await req("/api/retencao/voltar");
+  const voltar = await req("/api/retencao/voltar", undefined, auth);
   assert.equal(voltar.res.status, 200);
   assert.ok(Array.isArray(voltar.body.clientes));
 });
@@ -282,18 +305,20 @@ test("API: privacidade e caixa avulso", async () => {
   assert.ok(text.includes("gasagua.facin.app"));
   assert.ok(text.includes("pedidos e entrega para gás e água"));
   const { req } = setup();
+  const auth = await entrar(req);
   const mov = await req("/api/owner/caixa", {
     method: "POST",
     body: JSON.stringify({ tipo: "saida", valor: 15, forma_pagamento: "dinheiro", descricao: "Combustível" }),
-  });
+  }, auth);
   assert.equal(mov.res.status, 201);
-  const caixa = await req("/api/owner/caixa");
+  const caixa = await req("/api/owner/caixa", undefined, auth);
   assert.equal(caixa.body.total_saidas, 15);
 });
 
 test("API: mensagens manuais respeitam opt-out", async () => {
   const { req } = setup();
-  const clientes = await req("/api/owner/clientes");
+  const auth = await entrar(req);
+  const clientes = await req("/api/owner/clientes", undefined, auth);
   const comWa = clientes.body.clientes.find((c: any) => !c.nao_receber_whatsapp);
   assert.ok(comWa);
   const msg = await req("/api/mensagens", {
@@ -303,7 +328,7 @@ test("API: mensagens manuais respeitam opt-out", async () => {
       mensagem: "Oi, {nome}! Tem botijão disponível.",
       cliente_ids: [comWa.id],
     }),
-  });
+  }, auth);
   assert.equal(msg.res.status, 201);
   assert.equal(msg.body.envios.length, 1);
   assert.ok(msg.body.envios[0].mensagem.includes(comWa.name.split(" ")[0]));

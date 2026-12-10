@@ -1,4 +1,4 @@
-/** Página pública de uma empresa — /p/<slug>. Catálogo + pedido em 3 passos. */
+/** Página pública da empresa: nome, contato, horário e o pedido. */
 import { Pedir } from "./pedir";
 
 export function Vitrine() {

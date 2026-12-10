@@ -59,8 +59,9 @@ export function createApp(): Hono<Env> {
     await next();
   });
 
-  // Guarda do dono: TUDO em /api/* exige login, EXCETO a API pública e
-  // as entradas de login/cadastro. /api/owner/* é estrito.
+  // Guarda do dono: TUDO em /api/* exige credencial válida, EXCETO a API
+  // pública e as entradas de login/cadastro. Access JWT ou token da
+  // conta/PIN. Sem credencial, 401. Não há modo aberto.
   app.use("/api/*", async (c, next) => {
     const path: string = c.req.path || "";
     if (path.startsWith("/api/public/") || ABERTO.includes(path)) {

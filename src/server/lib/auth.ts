@@ -1,12 +1,18 @@
 /**
- * Auth do dono — PIN + Cloudflare Access.
+ * Auth do dono — conta (e-mail/senha), PIN e Cloudflare Access.
  *
  * O PIN vive SÓ como hash (sal + SHA-256) na tabela `owner_auth` do D1.
- * Sem PIN criado, o painel fica em modo piloto ABERTO. Com PIN criado,
- * as rotas do dono exigem o token — exceto o login e o setup.
+ * O token da conta e o token do PIN são JWTs HMAC. A verificação usa o
+ * `jwt_secret` da linha `owner_auth` do tenant resolvido (e, em seguida,
+ * `FACIN_JWT_SECRET`, se o PIN de ambiente tiver assinado com ele).
  *
- * O JWT do Access válido vale como login do dono. Com
- * CF_ACCESS_AUD="PREENCHER_APOS_ACCESS", o Access conta como não configurado.
+ * As rotas do dono aceitam QUALQUER credencial válida:
+ *   - JWT do Cloudflare Access, quando o header é válido; ou
+ *   - token do dono (conta ou PIN) cujo claim `tenant` é o tenant resolvido.
+ * Sem credencial válida a resposta é 401. Não há modo aberto.
+ *
+ * Com CF_ACCESS_AUD="PREENCHER_APOS_ACCESS", o Access conta como desligado,
+ * mas o token da conta ou do PIN continua obrigatório.
  */
 import { get, run } from "../db.ts";
 import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, isValidPin } from "./owner-crypto.ts";
@@ -86,7 +92,8 @@ export async function loginOwnerPin(
   const env = envPin(c);
   if (env) {
     if (pin !== env) return { ok: false, error: "PIN incorreto." };
-    const secret = envSecret(c) ?? `facin:${tenant}:${env}`;
+    const row = await getOwnerAuth(tenant);
+    const secret = row?.jwt_secret || envSecret(c) || `facin:${tenant}:${env}`;
     return { ok: true, token: await signOwnerToken(secret, tenant, 24 * 60 * 60) };
   }
   const row = await getOwnerAuth(tenant);
@@ -94,29 +101,59 @@ export async function loginOwnerPin(
   if (!(await verifyPin(pin, row.pin_hash))) {
     return { ok: false, error: "PIN incorreto." };
   }
-  const secret = envSecret(c) ?? row.jwt_secret;
-  return { ok: true, token: await signOwnerToken(secret, tenant, 24 * 60 * 60) };
+  if (!row.jwt_secret) return { ok: false, error: "Não foi possível entrar." };
+  return { ok: true, token: await signOwnerToken(row.jwt_secret, tenant, 24 * 60 * 60) };
 }
 
+/**
+ * Segredos que podem ter assinado o token deste tenant, nesta ordem:
+ * o jwt_secret da linha owner_auth e, se existir, o segredo de ambiente
+ * (PIN antigo assinado com FACIN_JWT_SECRET).
+ */
+async function ownerSecrets(
+  c: { env?: Record<string, unknown> },
+  tenant: string,
+): Promise<string[]> {
+  const row = await getOwnerAuth(tenant);
+  const secrets: string[] = [];
+  if (row?.jwt_secret) secrets.push(row.jwt_secret);
+  const env = envSecret(c);
+  if (env && !secrets.includes(env)) secrets.push(env);
+  const pin = envPin(c);
+  if (pin) {
+    const derived = `facin:${tenant}:${pin}`;
+    if (!secrets.includes(derived)) secrets.push(derived);
+  }
+  return secrets;
+}
+
+/** Bearer da conta ou do PIN. O claim `tenant` tem de ser o tenant resolvido. */
+async function verifyOwnerBearer(
+  c: { env?: Record<string, unknown>; req?: { header?: (name: string) => string | undefined } },
+  tenant: string,
+): Promise<OwnerClaims | null> {
+  const auth = c.req?.header?.("authorization") ?? "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  if (!token) return null;
+  for (const secret of await ownerSecrets(c, tenant)) {
+    if (await verifyOwnerToken(token, secret, tenant)) {
+      return { tenant, iss: "pin" };
+    }
+  }
+  return null;
+}
+
+/**
+ * Credencial do dono: Access válido OU token da conta/PIN.
+ * Sem credencial, null (a rota responde 401). Nunca modo aberto.
+ */
 export async function verifyOwner(
   c: { env?: Record<string, unknown>; req?: { header?: (name: string) => string | undefined } },
 ): Promise<OwnerClaims | null> {
   const tenant = tenantId(c);
   const access = await verifyAccessRequest(c);
   if (access) return { tenant, email: access.email, iss: access.iss };
-  const auth = c.req?.header?.("authorization") ?? "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  if (!token) {
-    if (accessConfigured(c)) return null;
-    if (await ownerHasPin(c, tenant)) return null;
-    return { tenant };
-  }
-  const row = await getOwnerAuth(tenant);
-  const secret = envSecret(c) ?? row?.jwt_secret ?? null;
-  if (!secret) return null;
-  const valid = await verifyOwnerToken(token, secret, tenant);
-  if (!valid) return null;
-  return { tenant, iss: "pin" };
+  return verifyOwnerBearer(c, tenant);
 }
 
 export async function requireOwner(
@@ -125,12 +162,9 @@ export async function requireOwner(
   return verifyOwner(c);
 }
 
+/** Mesma regra de `requireOwner`: Access ou token do dono. Sem modo aberto. */
 export async function requireOwnerStrict(
   c: { env?: Record<string, unknown>; req?: { header?: (name: string) => string | undefined } },
 ): Promise<OwnerClaims | null> {
-  const tenant = tenantId(c);
-  const access = await verifyAccessRequest(c);
-  if (access) return { tenant, email: access.email, iss: access.iss };
-  if (accessConfigured(c)) return null;
   return verifyOwner(c);
 }

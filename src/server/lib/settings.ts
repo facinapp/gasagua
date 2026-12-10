@@ -75,17 +75,27 @@ function safeJson(text: string): unknown {
   }
 }
 
+async function nomeDoTenant(tenant: string): Promise<string> {
+  const row = await get<{ nome: string }>(
+    "SELECT nome FROM tenants WHERE tenant_id = ?",
+    [tenant],
+  ).catch(() => null);
+  return (row?.nome ?? "").trim();
+}
+
 export async function getSettings(tenant: string): Promise<Settings> {
+  const fallbackNome = await nomeDoTenant(tenant);
   const row = await get<{
     nome: string; whatsapp: string; endereco: string;
     horarios: string; retorno_dias: number; estoque_alerta_padrao: number;
   }>("SELECT nome, whatsapp, endereco, horarios, retorno_dias, estoque_alerta_padrao FROM configuracoes WHERE tenant_id = ?", [tenant])
     .catch(() => null);
-  if (!row) return defaultSettings();
-  const parsed = parseHorarios(safeJson(row.horarios));
   const base = defaultSettings();
+  if (!row) return { ...base, nome: fallbackNome };
+  const parsed = parseHorarios(safeJson(row.horarios));
+  const nomeCfg = (row.nome ?? "").trim();
   return {
-    nome: row.nome ?? "",
+    nome: nomeCfg || fallbackNome,
     whatsapp: row.whatsapp ?? "",
     endereco: row.endereco ?? "",
     horarios: parsed ?? base.horarios,

@@ -1,63 +1,206 @@
-/** Login / setup do PIN do dono. */
-import { useState } from "preact/hooks";
-import { api, setToken } from "../api";
+/** Entrada do dono: conta, PIN e troca de senha, com o nome da empresa. */
+import { useEffect, useState } from "preact/hooks";
+import { api, setToken, tenantQuery, mensagemDeErro, type Loja } from "../api";
+import { Field } from "./ui/field";
 
-export function LoginView({
-  hasPin,
-  onReady,
-}: {
-  hasPin: boolean;
-  onReady: () => void;
-}) {
+type Aba = "conta" | "pin" | "senha";
+
+export function LoginView({ onReady }: { onReady: () => void }) {
+  const [aba, setAba] = useState<Aba>("conta");
+  const [loja, setLoja] = useState<Loja | null>(null);
+  const [hasPin, setHasPin] = useState(false);
+  const [criar, setCriar] = useState(false);
+  const [email, setEmail] = useState("");
+  const [senha, setSenha] = useState("");
+  const [nomeEmpresa, setNomeEmpresa] = useState("");
   const [pin, setPin] = useState("");
   const [erro, setErro] = useState("");
   const [loading, setLoading] = useState(false);
 
-  async function submit() {
+  useEffect(() => {
+    api<Loja>("GET", `/api/public/loja${tenantQuery()}`).then(setLoja).catch(() => {});
+    api<{ hasPin: boolean }>("GET", "/api/owner/status")
+      .then((s) => setHasPin(s.hasPin))
+      .catch(() => {});
+  }, []);
+
+  function entrarCom(token: string, tenant: string) {
+    setToken(token, tenant);
+    onReady();
+  }
+
+  async function enviarConta() {
     setErro("");
+    if (!email.includes("@")) {
+      setErro("Informe um e-mail válido.");
+      return;
+    }
+    if (senha.length < 6) {
+      setErro("A senha precisa ter ao menos 6 caracteres.");
+      return;
+    }
+    if (criar && nomeEmpresa.trim().length < 2) {
+      setErro("Informe o nome da empresa.");
+      return;
+    }
     setLoading(true);
     try {
-      if (!hasPin) {
-        await api("POST", "/api/owner/setup", { pin });
-        const login = await api<{ token: string; tenant: string }>("POST", "/api/owner/login", { pin });
-        setToken(login.token, login.tenant);
-      } else {
-        const login = await api<{ token: string; tenant: string }>("POST", "/api/owner/login", { pin });
-        setToken(login.token, login.tenant);
-      }
-      onReady();
-    } catch (e) {
-      setErro(e instanceof Error ? e.message : "Não foi possível entrar.");
+      const path = criar ? "/api/auth/cadastro" : "/api/auth/login";
+      const body = criar
+        ? { email, senha, nome_empresa: nomeEmpresa.trim() }
+        : { email, senha };
+      const res = await api<{ token: string; tenant: string }>("POST", path, body);
+      entrarCom(res.token, res.tenant);
+    } catch (err) {
+      setErro(mensagemDeErro(err, "Não foi possível entrar."));
     } finally {
       setLoading(false);
     }
   }
 
+  async function enviarPin() {
+    setErro("");
+    if (!/^\d{4,8}$/.test(pin)) {
+      setErro("O PIN tem de 4 a 8 dígitos.");
+      return;
+    }
+    setLoading(true);
+    try {
+      if (!hasPin) {
+        await api("POST", "/api/owner/setup", { pin });
+      }
+      const res = await api<{ token: string; tenant: string }>("POST", "/api/owner/login", { pin });
+      entrarCom(res.token, res.tenant);
+    } catch (err) {
+      setErro(mensagemDeErro(err, "Não foi possível entrar com o PIN."));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function trocarSenha() {
+    setErro("");
+    if (!hasPin) {
+      setErro("Crie o PIN primeiro. Sem ele não dá para definir a senha por aqui.");
+      setAba("pin");
+      return;
+    }
+    if (!/^\d{4,8}$/.test(pin)) {
+      setErro("Informe o PIN da empresa.");
+      return;
+    }
+    if (!email.includes("@")) {
+      setErro("Informe o e-mail da conta.");
+      return;
+    }
+    if (senha.length < 6) {
+      setErro("A senha nova precisa ter ao menos 6 caracteres.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const login = await api<{ token: string; tenant: string }>("POST", "/api/owner/login", { pin });
+      setToken(login.token, login.tenant);
+      await api("POST", "/api/auth/senha", { email, senha });
+      entrarCom(login.token, login.tenant);
+    } catch (err) {
+      setToken(null);
+      setErro(mensagemDeErro(err, "Não foi possível trocar a senha."));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const nome = loja?.nome?.trim() ?? "";
+
   return (
-    <div class="shell">
-      <p style={{ margin: 0, fontWeight: 700, fontSize: 28, color: "#12663D" }}>facin</p>
-      <h1 style={{ fontSize: 24, margin: "16px 0 8px" }}>
-        {hasPin ? "Entrar no painel" : "Criar seu PIN"}
-      </h1>
-      <p style={{ color: "#4A4640", margin: "0 0 20px" }}>
-        {hasPin
-          ? "Digite o PIN de 4 a 8 dígitos."
-          : "Na primeira entrada, escolha um PIN de 4 a 8 dígitos. Só o hash fica guardado."}
-      </p>
-      {erro && <p class="pill pill-err" style={{ display: "block", marginBottom: 12 }}>{erro}</p>}
-      <label class="label" for="pin">PIN</label>
-      <input
-        id="pin"
-        class="field"
-        type="password"
-        inputMode="numeric"
-        value={pin}
-        onInput={(e) => setPin((e.target as HTMLInputElement).value)}
-        maxLength={8}
-      />
-      <button type="button" class="btn-primary" style={{ marginTop: 16 }} disabled={loading} onClick={submit}>
-        {loading ? "Aguarde…" : hasPin ? "Entrar" : "Criar PIN"}
-      </button>
+    <div class="shell login-shell">
+      <p class="brand-mark">facin</p>
+      <p class="eyebrow">Gás e água</p>
+      {nome ? <h1 class="screen-title">{nome}</h1> : <h1 class="screen-title">Pedidos e entrega</h1>}
+      <p class="lede">Entre com a conta da empresa ou com o PIN.</p>
+
+      <div class="segment" role="tablist" aria-label="Forma de entrada">
+        {([
+          ["conta", "Conta"],
+          ["pin", "PIN"],
+          ["senha", "Esqueci"],
+        ] as const).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={aba === id}
+            class={aba === id ? "active" : ""}
+            onClick={() => { setAba(id); setErro(""); }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {erro ? <p class="pill pill-err" style={{ display: "block", marginBottom: 12 }}>{erro}</p> : null}
+
+      {aba === "conta" && (
+        <form onSubmit={(e) => { e.preventDefault(); void enviarConta(); }}>
+          {criar ? (
+            <Field id="empresa" label="Nome da empresa" value={nomeEmpresa} autoComplete="organization" onInput={(e) => setNomeEmpresa((e.target as HTMLInputElement).value)} />
+          ) : null}
+          <Field id="email" label="E-mail" type="email" autoComplete="username" value={email} onInput={(e) => setEmail((e.target as HTMLInputElement).value)} />
+          <Field id="senha" label={criar ? "Senha" : "Senha da conta"} type="password" autoComplete={criar ? "new-password" : "current-password"} value={senha} onInput={(e) => setSenha((e.target as HTMLInputElement).value)} />
+          <button type="submit" class="btn-primary" style={{ marginTop: 16 }} disabled={loading}>
+            {loading ? "Aguarde…" : criar ? "Criar conta" : "Entrar"}
+          </button>
+          <button type="button" class="btn-text" style={{ marginTop: 8 }} onClick={() => { setCriar(!criar); setErro(""); }}>
+            {criar ? "Já tenho conta" : "Criar conta da empresa"}
+          </button>
+        </form>
+      )}
+
+      {aba === "pin" && (
+        <form onSubmit={(e) => { e.preventDefault(); void enviarPin(); }}>
+          <p class="lede">
+            {hasPin
+              ? "Digite o PIN de 4 a 8 dígitos desta empresa."
+              : "Na primeira vez, escolha um PIN de 4 a 8 dígitos. Só o hash fica guardado."}
+          </p>
+          <Field
+            id="pin"
+            label="PIN"
+            type="password"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={8}
+            value={pin}
+            onInput={(e) => setPin((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 8))}
+          />
+          <button type="submit" class="btn-primary" style={{ marginTop: 16 }} disabled={loading}>
+            {loading ? "Aguarde…" : hasPin ? "Entrar com o PIN" : "Criar PIN"}
+          </button>
+        </form>
+      )}
+
+      {aba === "senha" && (
+        <form onSubmit={(e) => { e.preventDefault(); void trocarSenha(); }}>
+          <p class="lede">
+            Com o PIN da empresa, defina uma senha nova. A senha anterior deixa de valer.
+          </p>
+          <Field
+            id="pin-senha"
+            label="PIN"
+            type="password"
+            inputMode="numeric"
+            maxLength={8}
+            value={pin}
+            onInput={(e) => setPin((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 8))}
+          />
+          <Field id="email-senha" label="E-mail da conta" type="email" autoComplete="username" value={email} onInput={(e) => setEmail((e.target as HTMLInputElement).value)} />
+          <Field id="senha-nova" label="Senha nova" type="password" autoComplete="new-password" value={senha} onInput={(e) => setSenha((e.target as HTMLInputElement).value)} />
+          <button type="submit" class="btn-primary" style={{ marginTop: 16 }} disabled={loading}>
+            {loading ? "Aguarde…" : "Definir senha nova"}
+          </button>
+        </form>
+      )}
     </div>
   );
 }
