@@ -21,13 +21,21 @@ publicRoutes.get("/api/public/loja", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Gás e Água Piloto";
+  const salvo = await get<{ whatsapp: string }>(
+    "SELECT whatsapp FROM configuracoes WHERE tenant_id = ?",
+    [tenant],
+  ).catch(() => null);
+  const empresa = await get<{ nome: string; whatsapp: string }>(
+    "SELECT nome, whatsapp FROM tenants WHERE tenant_id = ?",
+    [tenant],
+  ).catch(() => null);
+  const whatsapp = (settings.whatsapp || empresa?.whatsapp || "").trim();
   return c.json({
     tenant,
-    nome: settings.nome || shopName,
-    whatsapp: settings.whatsapp,
-    endereco: settings.endereco,
-    horarios: settings.horarios,
+    nome: (settings.nome || empresa?.nome || "").trim(),
+    whatsapp,
+    endereco: (settings.endereco || "").trim(),
+    horarios: salvo ? settings.horarios : null,
     pix: {
       configurado: Boolean(c.env?.FACIN_PIX_CHAVE && c.env?.FACIN_PIX_NOME && c.env?.FACIN_PIX_CIDADE),
     },

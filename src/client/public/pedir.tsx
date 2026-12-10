@@ -1,7 +1,9 @@
 /** Pedido público em 3 passos: catálogo → endereço → confirmação. */
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { api, type Bairro, type Produto } from "../api";
+import { api, mensagemDeErro, type Bairro, type Loja, type Produto } from "../api";
 import { formatBRL, formatPhoneBR, isValidPhoneBR } from "../../shared/format";
+import { LojaBloco } from "./loja-bloco";
+import { ErrorState } from "../components/ui/error-state";
 
 type Qty = Record<number, number>;
 
@@ -17,9 +19,10 @@ function tenantQs(): string {
 export function Pedir({ slug }: { slug?: string }) {
   const qs = slug ? `?tenant=${encodeURIComponent(slug)}` : tenantQs();
   const [passo, setPasso] = useState(1);
-  const [nomeLoja, setNomeLoja] = useState("Gás e Água Piloto");
+  const [loja, setLoja] = useState<Loja | null>(null);
   const [produtos, setProdutos] = useState<Produto[]>([]);
   const [bairros, setBairros] = useState<Bairro[]>([]);
+  const [carregando, setCarregando] = useState(true);
   const [qty, setQty] = useState<Qty>({});
   const [tipo, setTipo] = useState<"entrega" | "retirada">("entrega");
   const [endereco, setEndereco] = useState("");
@@ -28,20 +31,28 @@ export function Pedir({ slug }: { slug?: string }) {
   const [telefone, setTelefone] = useState("");
   const [pagamento, setPagamento] = useState("pix_entrega");
   const [obs, setObs] = useState("");
+  const [falha, setFalha] = useState("");
   const [erro, setErro] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [feito, setFeito] = useState<{ identifier: string; total: number; pix_payload: string } | null>(null);
 
-  useEffect(() => {
-    api<{ nome: string }>("GET", `/api/public/loja${qs}`)
-      .then((d) => setNomeLoja(d.nome || "Gás e Água Piloto"))
-      .catch(() => {});
+  function carregar() {
+    setCarregando(true);
+    setFalha("");
+    api<Loja>("GET", `/api/public/loja${qs}`)
+      .then(setLoja)
+      .catch((e) => setFalha(mensagemDeErro(e)));
     api<{ produtos: Produto[] }>("GET", `/api/public/produtos${qs}`)
       .then((d) => setProdutos(d.produtos))
-      .catch((e) => setErro(e.message));
+      .catch((e) => setFalha(mensagemDeErro(e)))
+      .finally(() => setCarregando(false));
     api<{ bairros: Bairro[] }>("GET", `/api/public/bairros${qs}`)
       .then((d) => setBairros(d.bairros))
       .catch(() => {});
+  }
+
+  useEffect(() => {
+    carregar();
   }, [qs]);
 
   const itens = useMemo(
@@ -99,7 +110,7 @@ export function Pedir({ slug }: { slug?: string }) {
       );
       setFeito(res);
     } catch (e) {
-      setErro(e instanceof Error ? e.message : "Não foi possível enviar o pedido.");
+      setErro(mensagemDeErro(e, "Não foi possível enviar o pedido."));
     } finally {
       setEnviando(false);
     }
@@ -108,8 +119,8 @@ export function Pedir({ slug }: { slug?: string }) {
   if (feito) {
     return (
       <div class="shell">
-        <p style={{ margin: 0, fontWeight: 700, fontSize: 28, color: "#12663D" }}>facin</p>
-        <h1 style={{ fontSize: 24, margin: "16px 0 8px" }}>Pedido recebido</h1>
+        <p class="brand-mark">facin</p>
+        <h1 class="screen-title" style={{ marginTop: 16 }}>Pedido recebido</h1>
         <p style={{ color: "#4A4640" }}>
           Seu pedido <strong>{feito.identifier}</strong> totaliza{" "}
           <span class="font-mono">{formatBRL(feito.total)}</span>. Pagamento na entrega.
@@ -129,19 +140,13 @@ export function Pedir({ slug }: { slug?: string }) {
 
   return (
     <div class="shell">
-      <header style={{ paddingBottom: 8 }}>
-        <p style={{ margin: 0, fontWeight: 700, fontSize: 22, color: "#12663D" }}>facin</p>
-        <h1 style={{ margin: "8px 0 4px", fontSize: 24 }}>{nomeLoja}</h1>
-        <p style={{ margin: 0, color: "#57534C", fontSize: 14 }}>
-          Passo {passo} de 3
-        </p>
-      </header>
+      <LojaBloco loja={loja} />
+      {produtos.length > 0 ? <p class="item-meta">Passo {passo} de 3</p> : null}
+      {falha ? <ErrorState message={falha} onRetry={carregar} /> : null}
+      {carregando && produtos.length === 0 ? <p class="item-meta">Carregando…</p> : null}
+      {erro ? <p class="pill pill-err" style={{ display: "block", margin: "12px 0" }}>{erro}</p> : null}
 
-      {erro && (
-        <p class="pill pill-err" style={{ margin: "12px 0", display: "block" }}>{erro}</p>
-      )}
-
-      {passo === 1 && (
+      {!carregando && produtos.length > 0 && passo === 1 && (
         <section>
           <h2 style={{ fontSize: 19, fontWeight: 600 }}>Escolha os produtos</h2>
           {produtos.map((p) => (
@@ -171,7 +176,7 @@ export function Pedir({ slug }: { slug?: string }) {
         </section>
       )}
 
-      {passo === 2 && (
+      {produtos.length > 0 && passo === 2 && (
         <section>
           <h2 style={{ fontSize: 19, fontWeight: 600 }}>Entrega ou retirada</h2>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, margin: "16px 0" }}>
@@ -225,7 +230,7 @@ export function Pedir({ slug }: { slug?: string }) {
         </section>
       )}
 
-      {passo === 3 && (
+      {produtos.length > 0 && passo === 3 && (
         <section>
           <h2 style={{ fontSize: 19, fontWeight: 600 }}>Confirmação</h2>
           <label class="label" for="nome">Nome</label>

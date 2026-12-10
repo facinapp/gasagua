@@ -70,7 +70,7 @@ export function retornoMessage(opts: {
     ? `faz ${Math.round(opts.diasSemPedido / 30)} ${Math.round(opts.diasSemPedido / 30) === 1 ? "mês" : "meses"}`
     : `faz ${opts.diasSemPedido} dias`;
   return (
-    `Oi, ${primeiroNome(opts.clientName)}! Aqui é da ${opts.shopName} — ${dias} que você não pede. ` +
+    `Oi, ${primeiroNome(opts.clientName)}! Aqui é da ${opts.shopName}. ${dias.charAt(0).toUpperCase()}${dias.slice(1)} que você não pede. ` +
     `Precisa de gás ou água essa semana?`
   );
 }
