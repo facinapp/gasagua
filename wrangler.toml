@@ -20,7 +20,7 @@ FACIN_SHOP_NAME = "Gás e Água Piloto"
 # abaixo conta como "Access não configurado" e o painel segue em modo
 # piloto aberto até o PIN existir. NUNCA inventar um AUD.
 CF_ACCESS_TEAM_DOMAIN = "facin.cloudflareaccess.com"
-CF_ACCESS_AUD = "PREENCHER_APOS_ACCESS"
+CF_ACCESS_AUD = "00cba1b042424c297f2d910fabf5f8cc4c03e290efb9fcbba58152335502bef6"
 
 # Serve o SPA (dist/) — /p/<slug> cai no index.html via SPA fallback;
 # /api/* e /privacidade vão para o Worker primeiro.
