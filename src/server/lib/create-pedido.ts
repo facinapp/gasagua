@@ -12,6 +12,7 @@ import {
   isValidFormaPagamento,
   isValidTipoEntrega,
 } from "./pedidos.ts";
+import { podeCriarPedido } from "./plg.ts";
 
 export interface PedidoItemInput {
   produto_id: number;
@@ -32,9 +33,11 @@ export interface CreatePedidoInput {
 
 export type CreatePedidoResult =
   | { ok: true; pedido: Record<string, unknown>; itens: unknown[]; identifier: string; total: number }
-  | { ok: false; status: number; error: string };
+  | { ok: false; status: 400 | 403 | 409; error: string };
 
 export async function createPedido(tenant: string, input: CreatePedidoInput): Promise<CreatePedidoResult> {
+  const trava = await podeCriarPedido(tenant);
+  if (!trava.ok) return { ok: false, status: 403, error: trava.error };
   const nome = (input.nome ?? "").trim();
   if (nome.length < 2) return { ok: false, status: 400, error: "Informe o nome." };
   if (!isValidPhoneBR(input.telefone ?? "")) {

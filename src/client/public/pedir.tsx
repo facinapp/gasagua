@@ -119,7 +119,7 @@ export function Pedir({ slug }: { slug?: string }) {
   if (feito) {
     return (
       <div class="shell">
-        <p class="brand-mark">facin</p>
+        {loja?.marca !== false ? <p class="brand-mark">facin</p> : null}
         <h1 class="screen-title" style={{ marginTop: 16 }}>Pedido recebido</h1>
         <p style={{ color: "#4A4640" }}>
           Seu pedido <strong>{feito.identifier}</strong> totaliza{" "}
@@ -133,6 +133,7 @@ export function Pedir({ slug }: { slug?: string }) {
             </p>
           </div>
         )}
+        {loja?.marca !== false ? <p class="marca-linha">Pedido feito com o facin</p> : null}
         <a href="/" class="btn-secondary" style={{ marginTop: 24 }}>Voltar</a>
       </div>
     );
@@ -280,6 +281,7 @@ export function Pedir({ slug }: { slug?: string }) {
           </div>
         </section>
       )}
+      {loja && loja.marca !== false ? <p class="marca-linha">Pedido feito com o facin</p> : null}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks";
-import { api, type Bairro } from "../api";
+import { api, type Bairro, type PlanoPainel } from "../api";
 import { formatBRL } from "../../shared/format";
 import { useLoad } from "../lib/use-load";
 import { BairroForm } from "./bairro-form";
@@ -14,6 +14,7 @@ export function BairrosView({ onAuth }: { onAuth: () => void }) {
     () => api<{ bairros: Bairro[] }>("GET", "/api/owner/bairros"),
     onAuth,
   );
+  const plano = useLoad(() => api<PlanoPainel>("GET", "/api/owner/plano"), onAuth);
   const [tela, setTela] = useState<"lista" | "novo" | Bairro>("lista");
 
   if (tela === "novo") {
@@ -24,9 +25,21 @@ export function BairrosView({ onAuth }: { onAuth: () => void }) {
   }
 
   const bairros = data?.bairros ?? [];
+  const limite = plano.data?.bairros.limite;
+  const noTeto = limite != null && (plano.data?.bairros.usados ?? 0) >= limite;
+  const lede = limite == null
+    ? "Área sem teto. A taxa de cada bairro continua livre."
+    : `${plano.data?.bairros.usados ?? bairros.length} de ${limite} bairros no plano grátis.`;
   return (
-    <Screen title="Bairros" lede="Onde a entrega chega e quanto custa a taxa.">
-      <button type="button" class="btn-primary" onClick={() => setTela("novo")}>Novo bairro</button>
+    <Screen title="Bairros" lede={lede}>
+      {noTeto ? (
+        <Card>
+          <p class="item-title">Área no teto</p>
+          <p class="item-meta">O plano pago libera bairro novo, sem pacote avulso. A ativação é manual e ainda não cobra. Os bairros que já existem continuam editáveis.</p>
+        </Card>
+      ) : (
+        <button type="button" class="btn-primary" onClick={() => setTela("novo")}>Novo bairro</button>
+      )}
       {loading && !data ? <SkeletonList /> : null}
       {erro ? <ErrorState message={erro} onRetry={reload} /> : null}
       {!loading && !erro && bairros.length === 0 ? (

@@ -14,6 +14,15 @@ export interface RetornoRow {
 }
 
 export async function listarRetorno(tenant: string, retornoDias: number, hojeISO: string): Promise<RetornoRow[]> {
+  return listarPorFaixa(tenant, retornoDias, 100000, hojeISO);
+}
+
+async function listarPorFaixa(
+  tenant: string,
+  minDias: number,
+  maxDias: number,
+  hojeISO: string,
+): Promise<RetornoRow[]> {
   const rows = await query<{
     cliente_id: number; cliente_name: string; cliente_phone: string; ultimo_pedido: string;
   }>(
@@ -31,7 +40,7 @@ export async function listarRetorno(tenant: string, retornoDias: number, hojeISO
   for (const r of rows) {
     const ultima = new Date(`${r.ultimo_pedido}T12:00:00`);
     const dias = Math.floor((hoje.getTime() - ultima.getTime()) / (1000 * 60 * 60 * 24));
-    if (dias < retornoDias) continue;
+    if (dias < minDias || dias >= maxDias) continue;
     const aberto = await get<{ count: number }>(
       `SELECT COUNT(*) as count FROM pedidos
        WHERE tenant_id = ? AND cliente_id = ?
@@ -48,6 +57,16 @@ export async function listarRetorno(tenant: string, retornoDias: number, hojeISO
     });
   }
   return out.sort((a, b) => b.dias_sem_pedido - a.dias_sem_pedido);
+}
+
+/** Quem está na janela de pedir de novo, antes de sumir. */
+export async function listarRecompra(
+  tenant: string,
+  retornoDias: number,
+  hojeISO: string,
+): Promise<RetornoRow[]> {
+  const inicio = Math.max(1, Math.floor(retornoDias * 0.6));
+  return listarPorFaixa(tenant, inicio, retornoDias, hojeISO);
 }
 
 /** Cliente que pede todo mês: pelo menos 2 meses distintos com pedido entregue. */

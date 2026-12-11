@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, getTenant, getToken, mensagemDeErro, setToken, type Settings } from "../api";
+import { api, getTenant, getToken, mensagemDeErro, setToken, type PlanoPainel, type Settings } from "../api";
 import { formatPhoneBR } from "../../shared/format";
 import { DIAS_CURTOS } from "../lib/labels";
 import { useLoad } from "../lib/use-load";
@@ -26,6 +26,12 @@ export function AjustesView({
   const [msg, setMsg] = useState("");
   const [falha, setFalha] = useState("");
   const [pix, setPix] = useState(false);
+  const plano = useLoad(() => api<PlanoPainel>("GET", "/api/owner/plano"), onAuth);
+  const [extras, setExtras] = useState("0");
+  const [pessoaNome, setPessoaNome] = useState("");
+  const [pessoaEmail, setPessoaEmail] = useState("");
+  const [pessoaSenha, setPessoaSenha] = useState("");
+  const [pessoaPapel, setPessoaPapel] = useState("entregador");
 
   useEffect(() => {
     if (data) {
@@ -33,6 +39,10 @@ export function AjustesView({
       if (data.nome) onShopName(data.nome);
     }
   }, [data]);
+
+  useEffect(() => {
+    if (plano.data) setExtras(String(plano.data.usuarios.extras));
+  }, [plano.data?.usuarios.extras]);
 
   useEffect(() => {
     api<{ configurado: boolean }>("GET", "/api/owner/pix")
@@ -80,6 +90,40 @@ export function AjustesView({
       setMsg("Senha da conta atualizada.");
     } catch (err) {
       setFalha(mensagemDeErro(err, "Não foi possível atualizar a senha."));
+    }
+  }
+
+  async function marcarPlano(codigo: "gratis" | "pago") {
+    setFalha("");
+    setMsg("");
+    try {
+      await api("POST", "/api/owner/plano", { plano: codigo, usuarios_extras: Number(extras) || 0 });
+      setMsg(codigo === "pago"
+        ? "Plano pago registrado. Nada foi cobrado."
+        : "Voltou para o plano grátis. Nada foi cobrado.");
+      plano.reload();
+    } catch (err) {
+      setFalha(mensagemDeErro(err, "Não foi possível registrar o plano."));
+    }
+  }
+
+  async function adicionarPessoa() {
+    setFalha("");
+    setMsg("");
+    try {
+      await api("POST", "/api/owner/pessoas", {
+        nome: pessoaNome,
+        email: pessoaEmail,
+        senha: pessoaSenha,
+        papel: pessoaPapel,
+      });
+      setPessoaNome("");
+      setPessoaEmail("");
+      setPessoaSenha("");
+      setMsg("Pessoa adicionada ao painel.");
+      plano.reload();
+    } catch (err) {
+      setFalha(mensagemDeErro(err, "Não foi possível adicionar a pessoa."));
     }
   }
 
@@ -149,6 +193,36 @@ export function AjustesView({
               <p class="item-meta">O código aparece para quem escolher Pix no pedido.</p>
             </Card>
           ) : null}
+
+          <h2 class="block-title">Plano</h2>
+          {plano.data ? (
+            <Card>
+              <p class="item-title">{plano.data.plano === "pago" ? "Plano pago" : "Plano grátis"}</p>
+              <p class="item-body">{plano.data.proposta.texto}</p>
+              <p class="item-meta">{plano.data.proposta.aviso}</p>
+              <p class="item-meta">
+                Pessoas no painel: <span class="font-mono">{plano.data.usuarios.usados}</span> de {plano.data.usuarios.limite}
+              </p>
+              <Field id="extras" label="Pessoas extras liberadas na mão" inputMode="numeric" value={extras} onInput={(e) => setExtras((e.target as HTMLInputElement).value)} />
+              <div class="btn-row" style={{ marginTop: 12 }}>
+                <button type="button" class="btn-primary" onClick={() => marcarPlano("pago")}>Registrar plano pago</button>
+                <button type="button" class="btn-secondary" onClick={() => marcarPlano("gratis")}>Voltar ao grátis</button>
+              </div>
+            </Card>
+          ) : null}
+          <h2 class="block-title">Pessoa do painel</h2>
+          <p class="item-meta">Atendente ou entregador entra com o e-mail e a senha desta revenda. O grátis tem 1 pessoa. O pago inclui 3.</p>
+          <Field id="pessoa-nome" label="Nome" value={pessoaNome} onInput={(e) => setPessoaNome((e.target as HTMLInputElement).value)} />
+          <Field id="pessoa-email" label="E-mail" type="email" value={pessoaEmail} onInput={(e) => setPessoaEmail((e.target as HTMLInputElement).value)} />
+          <Field id="pessoa-senha" label="Senha" type="password" value={pessoaSenha} onInput={(e) => setPessoaSenha((e.target as HTMLInputElement).value)} />
+          <div class="field-block">
+            <label class="label" for="pessoa-papel">Função</label>
+            <select id="pessoa-papel" class="field" value={pessoaPapel} onChange={(e) => setPessoaPapel((e.target as HTMLSelectElement).value)}>
+              <option value="entregador">Entregador</option>
+              <option value="atendente">Atendente</option>
+            </select>
+          </div>
+          <button type="button" class="btn-secondary" style={{ marginTop: 12 }} onClick={adicionarPessoa}>Adicionar pessoa</button>
 
           <h2 class="block-title">Página pública</h2>
           <p class="item-meta">Link de hoje: /p/{getTenant() || "sua-empresa"}</p>

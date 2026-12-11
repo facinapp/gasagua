@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { bindDatabase, d1Database, type Database } from "./db.ts";
 import { ensureSeeded } from "./seed.ts";
+import { ensurePlg } from "./lib/plg.ts";
 import { resolveTenantId } from "./lib/tenancy.ts";
 import { requireOwner, requireOwnerStrict } from "./lib/auth.ts";
 import { publicRoutes } from "./routes/public.ts";
@@ -10,6 +11,7 @@ import { settingsRoutes } from "./routes/settings.ts";
 import { lembretesRoutes } from "./routes/lembretes.ts";
 import { retencaoRoutes } from "./routes/retencao.ts";
 import { mensagensRoutes } from "./routes/mensagens.ts";
+import { plgRoutes } from "./routes/plg.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
 
 export type Env = {
@@ -56,6 +58,7 @@ export function createApp(): Hono<Env> {
     }
     c.set("tenantId", resolveTenantId(c as never));
     await ensureSeeded();
+    await ensurePlg();
     await next();
   });
 
@@ -88,6 +91,7 @@ export function createApp(): Hono<Env> {
   app.route("/", lembretesRoutes);
   app.route("/", retencaoRoutes);
   app.route("/", mensagensRoutes);
+  app.route("/", plgRoutes);
 
   return app;
 }

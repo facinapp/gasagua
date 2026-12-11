@@ -12,10 +12,11 @@ export function LojaBloco({ loja }: { loja: Loja | null }) {
     }).filter((item): item is { dia: string; texto: string } => item !== null)
     : [];
 
+  const mostrarMarca = !!loja && loja.marca !== false;
   return (
     <header class="loja-bloco">
-      <p class="brand-mark">facin</p>
-      <p class="eyebrow">Gás e água</p>
+      {mostrarMarca ? <p class="brand-mark">facin</p> : null}
+      {mostrarMarca ? <p class="eyebrow">Gás e água</p> : null}
       {loja?.nome ? <h1 class="screen-title">{loja.nome}</h1> : null}
       {loja?.endereco ? <p class="loja-linha">{loja.endereco}</p> : null}
       {loja?.whatsapp ? (

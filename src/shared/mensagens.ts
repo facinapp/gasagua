@@ -60,6 +60,17 @@ export function saidaEntregaMessage(opts: {
   );
 }
 
+/** Quem está perto de pedir de novo (gás ou água acabando). */
+export function recompraMessage(opts: {
+  shopName: string;
+  clientName: string;
+}): string {
+  return (
+    `Oi, ${primeiroNome(opts.clientName)}! Aqui é da ${opts.shopName}. ` +
+    `O gás ou a água deve estar acabando. Quer que eu separe o próximo pedido?`
+  );
+}
+
 /** Mensagem de retorno para quem não pede há um tempo. */
 export function retornoMessage(opts: {
   shopName: string;
