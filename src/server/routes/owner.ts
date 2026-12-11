@@ -18,6 +18,8 @@ import { carregarPedidoFila, gerarFilaParaPedido, cancelarFilaPendente } from ".
 import { recorrenciaCliente } from "../lib/retencao.ts";
 import { buildPixPayload } from "../lib/pix.ts";
 import { ensureSeeded } from "../seed.ts";
+import { caixaNoPeriodo, contarEntrega, diaEmSaoPaulo, painelPlano, podeCriarBairro } from "../lib/plg.ts";
+import { isValidDateBR } from "../../shared/format.ts";
 
 export const ownerRoutes = new Hono();
 
@@ -76,6 +78,25 @@ ownerRoutes.get("/api/owner/resumo", async (c) => {
 ownerRoutes.get("/api/owner/caixa", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
+  const de = c.req.query("de") ?? "";
+  const ate = c.req.query("ate") ?? "";
+  if (de || ate) {
+    if (!isValidDateBR(de) || !isValidDateBR(ate) || de > ate) {
+      return c.json({ error: "Informe o período com datas válidas." }, 400);
+    }
+    const hoje = diaEmSaoPaulo(new Date());
+    if (!(de === ate && de === hoje)) {
+      const plano = await painelPlano(tenant);
+      if (!plano.recursos.caixaPeriodo) {
+        return c.json({
+          bloqueado: true,
+          error: "Fechar o caixa por período faz parte do plano pago.",
+          proposta: plano.proposta,
+        });
+      }
+    }
+    return c.json(await caixaNoPeriodo(tenant, de, ate));
+  }
   const data = c.req.query("data") ?? todayISO();
   return c.json(await caixaDoDia(tenant, data));
 });
@@ -145,7 +166,7 @@ ownerRoutes.post("/api/owner/pedidos", async (c) => {
     })),
     origem: "painel",
   });
-  if (!result.ok) return c.json({ error: result.error }, result.status as 400 | 409);
+  if (!result.ok) return c.json({ error: result.error }, result.status);
   const settings = await getSettings(tenant);
   const shopName = settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "Gás e Água Piloto";
   const fila = await carregarPedidoFila(tenant, Number(result.pedido.id));
@@ -177,6 +198,7 @@ ownerRoutes.patch("/api/owner/pedidos/:id/status", async (c) => {
       [next, forma, tenant, id],
     );
     await cancelarFilaPendente(tenant, id);
+    await contarEntrega(tenant, id);
   } else if (next === "cancelado") {
     await devolverEstoque(tenant, id);
     await run(
@@ -351,6 +373,8 @@ ownerRoutes.post("/api/owner/bairros", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { nome?: string; taxa_entrega?: number } | null;
   if (!body?.nome?.trim()) return c.json({ error: "Informe o nome do bairro." }, 400);
+  const vaga = await podeCriarBairro(tenant);
+  if (!vaga.ok) return c.json({ error: vaga.error }, 403);
   const inserted = await run(
     "INSERT INTO bairros (tenant_id, nome, taxa_entrega) VALUES (?, ?, ?)",
     [tenant, body.nome.trim(), Number(body.taxa_entrega ?? 0)],

@@ -6,6 +6,7 @@ export const MODULOS = [
   ["clientes", "Clientes"],
   ["bairros", "Bairros"],
   ["caixa", "Caixa"],
+  ["rota", "Rota"],
   ["whatsapp", "WhatsApp"],
   ["retorno", "Retorno"],
   ["recados", "Recados"],

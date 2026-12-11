@@ -14,6 +14,7 @@ import { carregarPedidoFila, gerarFilaParaPedido } from "../lib/lembretes.ts";
 import { buildPixPayload } from "../lib/pix.ts";
 import { isValidPhoneBR, digitsOnly } from "../../shared/format.ts";
 import { ensureSeeded } from "../seed.ts";
+import { painelPlano } from "../lib/plg.ts";
 
 export const publicRoutes = new Hono();
 
@@ -30,12 +31,14 @@ publicRoutes.get("/api/public/loja", async (c) => {
     [tenant],
   ).catch(() => null);
   const whatsapp = (settings.whatsapp || empresa?.whatsapp || "").trim();
+  const plano = await painelPlano(tenant);
   return c.json({
     tenant,
     nome: (settings.nome || empresa?.nome || "").trim(),
     whatsapp,
     endereco: (settings.endereco || "").trim(),
     horarios: salvo ? settings.horarios : null,
+    marca: plano.marca,
     pix: {
       configurado: Boolean(c.env?.FACIN_PIX_CHAVE && c.env?.FACIN_PIX_NOME && c.env?.FACIN_PIX_CIDADE),
     },
@@ -88,7 +91,7 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
       quantidade: Number(i.quantidade ?? 0),
     })),
   });
-  if (!result.ok) return c.json({ error: result.error }, result.status as 400 | 409);
+  if (!result.ok) return c.json({ error: result.error }, result.status);
 
   const settings = await getSettings(tenant);
   const shopName = settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "Gás e Água Piloto";

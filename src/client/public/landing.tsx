@@ -47,6 +47,7 @@ export function Landing() {
         </section>
       ) : null}
 
+      {loja.data && loja.data.marca !== false ? <p class="marca-linha">Pedido feito com o facin</p> : null}
       <footer class="site-footer">
         <p style={{ margin: 0 }}>Pedidos e entrega de gás e água.</p>
         <p style={{ margin: "8px 0 0" }}>

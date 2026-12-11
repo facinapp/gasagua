@@ -55,6 +55,19 @@ export function dataPorExtenso(date = new Date()): string {
   return `${dias[date.getDay()]}, ${date.getDate()} de ${meses[date.getMonth()]}`;
 }
 
+export function diaHojeSP(agora = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(agora);
+}
+
+export function inicioDoMes(dia: string): string {
+  return `${dia.slice(0, 7)}-01`;
+}
+
 export function linkTelefone(phone: string): string {
   const d = digitsOnly(phone);
   if (d.length === 10 || d.length === 11) return `https://wa.me/55${d}`;

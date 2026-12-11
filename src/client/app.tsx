@@ -11,7 +11,9 @@ import { LoginView } from "./components/login-view";
 import { ModuleNav } from "./components/module-nav";
 import { PedidosView } from "./components/pedidos-view";
 import { ProdutosView } from "./components/produtos-view";
+import { PlanoFaixa } from "./components/plano-faixa";
 import { RecadosView } from "./components/recados-view";
+import { RotaView } from "./components/rota-view";
 import { RetornoView } from "./components/retorno-view";
 import { WhatsappView } from "./components/whatsapp-view";
 import { SkeletonList } from "./components/ui/skeleton";
@@ -61,14 +63,16 @@ export function App() {
           <p class="brand-mark">facin</p>
           {nome ? <p class="shop-name">{nome}</p> : null}
         </header>
+        <PlanoFaixa onAuth={sair} />
         {modulo === "hoje" && <HojeView onShopName={setNome} onIr={setModulo} onAuth={sair} />}
         {modulo === "pedidos" && <PedidosView onAuth={sair} />}
         {modulo === "produtos" && <ProdutosView onAuth={sair} />}
         {modulo === "clientes" && <ClientesView onAuth={sair} onIr={setModulo} />}
         {modulo === "bairros" && <BairrosView onAuth={sair} />}
         {modulo === "caixa" && <CaixaView onAuth={sair} />}
+        {modulo === "rota" && <RotaView onAuth={sair} onIr={setModulo} />}
         {modulo === "whatsapp" && <WhatsappView onAuth={sair} />}
-        {modulo === "retorno" && <RetornoView onAuth={sair} />}
+        {modulo === "retorno" && <RetornoView onAuth={sair} onIr={setModulo} />}
         {modulo === "recados" && <RecadosView onAuth={sair} />}
         {modulo === "ajustes" && <AjustesView onAuth={sair} onShopName={setNome} onSair={sair} />}
       </div>

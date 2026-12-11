@@ -1,5 +1,5 @@
-import { useState } from "preact/hooks";
-import { api, type Caixa } from "../api";
+import { useEffect, useState } from "preact/hooks";
+import { api, type Caixa, type PlanoPainel } from "../api";
 import { formatBRL } from "../../shared/format";
 import { formaLabel } from "../lib/labels";
 import { useLoad } from "../lib/use-load";
@@ -11,10 +11,18 @@ import { Screen } from "./ui/screen";
 import { SkeletonList } from "./ui/skeleton";
 
 export function CaixaView({ onAuth }: { onAuth: () => void }) {
+  const plano = useLoad(() => api<PlanoPainel>("GET", "/api/owner/plano"), onAuth);
+  const [de, setDe] = useState("");
+  const [ate, setAte] = useState("");
+  const [qs, setQs] = useState("");
   const { data, erro, loading, reload } = useLoad(
-    () => api<Caixa>("GET", "/api/owner/caixa"),
+    () => api<Caixa & { bloqueado?: boolean; error?: string }>(
+      "GET",
+      qs ? `/api/owner/caixa?${qs}` : "/api/owner/caixa",
+    ),
     onAuth,
   );
+  useEffect(() => { reload(); }, [qs]);
   const [novo, setNovo] = useState(false);
   if (novo) {
     return <CaixaLancamento onBack={() => setNovo(false)} onSaved={() => { setNovo(false); reload(); }} />;
@@ -23,10 +31,22 @@ export function CaixaView({ onAuth }: { onAuth: () => void }) {
   const movimentos = data?.movimentos ?? [];
   return (
     <Screen title="Caixa" lede="O que entrou e saiu hoje, com os pedidos entregues.">
+      {plano.data?.recursos.caixaPeriodo ? (
+        <>
+          <div class="btn-row">
+            <input class="field font-mono" aria-label="De" placeholder="AAAA-MM-DD" value={de} onInput={(e) => setDe((e.target as HTMLInputElement).value)} />
+            <input class="field font-mono" aria-label="Até" placeholder="AAAA-MM-DD" value={ate} onInput={(e) => setAte((e.target as HTMLInputElement).value)} />
+          </div>
+          <button type="button" class="btn-secondary" onClick={() => setQs(`de=${de}&ate=${ate}`)}>Ver período</button>
+        </>
+      ) : (
+        <p class="item-meta">O fechamento de vários dias faz parte do plano pago. Hoje continua aqui.</p>
+      )}
       <button type="button" class="btn-primary" onClick={() => setNovo(true)}>Lançar no caixa</button>
+      {data?.bloqueado ? <p class="pill pill-warn" style={{ display: "block" }}>{data.error}</p> : null}
       {loading && !data ? <SkeletonList rows={2} /> : null}
       {erro ? <ErrorState message={erro} onRetry={reload} /> : null}
-      {data && !erro ? (
+      {data && !erro && !data.bloqueado ? (
         <>
           <Card>
             <p class="stat-label">Saldo</p>
