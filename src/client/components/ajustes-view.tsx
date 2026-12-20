@@ -8,6 +8,7 @@ import { ErrorState } from "./ui/error-state";
 import { Field } from "./ui/field";
 import { Screen } from "./ui/screen";
 import { SkeletonList } from "./ui/skeleton";
+import { AssinarThelinkpays, useThelinkpays } from "./assinar-thelinkpays";
 
 export function AjustesView({
   onAuth,
@@ -18,6 +19,7 @@ export function AjustesView({
   onShopName: (nome: string) => void;
   onSair: () => void;
 }) {
+  const tlp = useThelinkpays();
   const { data, erro, loading, reload } = useLoad(() => api<Settings>("GET", "/api/settings"), onAuth);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [slug, setSlug] = useState("");
@@ -198,16 +200,21 @@ export function AjustesView({
           {plano.data ? (
             <Card>
               <p class="item-title">{plano.data.plano === "pago" ? "Plano pago" : "Plano grátis"}</p>
+              {!tlp?.ligado && (<>
               <p class="item-body">{plano.data.proposta.texto}</p>
               <p class="item-meta">{plano.data.proposta.aviso}</p>
+              </>)}
               <p class="item-meta">
                 Pessoas no painel: <span class="font-mono">{plano.data.usuarios.usados}</span> de {plano.data.usuarios.limite}
               </p>
+              <AssinarThelinkpays estado={tlp} />
+              {!tlp?.ligado && (<>
               <Field id="extras" label="Pessoas extras liberadas na mão" inputMode="numeric" value={extras} onInput={(e) => setExtras((e.target as HTMLInputElement).value)} />
               <div class="btn-row" style={{ marginTop: 12 }}>
                 <button type="button" class="btn-primary" onClick={() => marcarPlano("pago")}>Registrar plano pago</button>
                 <button type="button" class="btn-secondary" onClick={() => marcarPlano("gratis")}>Voltar ao grátis</button>
               </div>
+              </>)}
             </Card>
           ) : null}
           <h2 class="block-title">Pessoa do painel</h2>
