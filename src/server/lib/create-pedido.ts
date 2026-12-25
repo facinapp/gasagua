@@ -6,8 +6,8 @@
  *
  * A baixa é uma instrução só por item (`stock = stock - ?` com
  * `stock >= ?`): dois pedidos ao mesmo tempo não vendem o mesmo botijão.
- * O pedido público tem teto de unidades por produto e não diz quanto há
- * em estoque.
+ * O pedido público tem teto de unidades por produto (somando as linhas do
+ * mesmo produto) e por pedido, e não diz quanto há em estoque.
  */
 import { get, query, run } from "../db.ts";
 import { digitsOnly, isValidPhoneBR, formatPhoneBR } from "../../shared/format.ts";
@@ -34,16 +34,24 @@ export interface CreatePedidoInput {
   observacoes?: string;
   itens: PedidoItemInput[];
   origem?: string;
+  /**
+   * Chamado depois de validar tudo e antes de gravar qualquer linha (pedido
+   * público: o limite por IP conta só pedido que ia ser criado, nunca erro de
+   * formulário). Devolve a recusa (429) ou null para seguir.
+   */
+  aposValidar?: () => Promise<{ status: 429; error: string } | null>;
 }
 
 /** Pedido público: até 10 unidades de cada produto. Mais que isso, pelo WhatsApp da revenda. */
 export const MAX_UNIDADES_PUBLICO = 10;
 /** Pedido público: até 10 linhas de produto. */
 export const MAX_ITENS_PUBLICO = 10;
+/** Pedido público: até 20 unidades no pedido inteiro, somando todos os produtos. */
+export const MAX_UNIDADES_PEDIDO_PUBLICO = 20;
 
 export type CreatePedidoResult =
   | { ok: true; pedido: Record<string, unknown>; itens: unknown[]; identifier: string; total: number }
-  | { ok: false; status: 400 | 403 | 409; error: string };
+  | { ok: false; status: 400 | 403 | 409 | 429; error: string };
 
 /** 409 de estoque. Na vitrine pública, sem dizer quantas unidades há. */
 function estoqueInsuficiente(nome: string, stock: number, publico: boolean): CreatePedidoResult {
@@ -86,7 +94,9 @@ export async function createPedido(tenant: string, input: CreatePedidoInput): Pr
     return { ok: false, status: 400, error: `Escolha até ${MAX_ITENS_PUBLICO} produtos por pedido.` };
   }
 
-  const resolved: Array<{ produto_id: number; quantidade: number; preco: number; name: string }> = [];
+  // Soma as linhas do mesmo produto antes do teto: antes o mesmo produto em
+  // 10 linhas de 10 unidades passava (100 por pedido, estoque zerado em 3).
+  const porProduto = new Map<number, number>();
   for (const item of itensRaw) {
     const produtoId = Number(item.produto_id);
     const quantidade = Number(item.quantidade);
@@ -96,6 +106,21 @@ export async function createPedido(tenant: string, input: CreatePedidoInput): Pr
     if (!Number.isInteger(quantidade) || quantidade <= 0) {
       return { ok: false, status: 400, error: "Quantidade inválida." };
     }
+    porProduto.set(produtoId, (porProduto.get(produtoId) ?? 0) + quantidade);
+  }
+  if (publico) {
+    const unidades = [...porProduto.values()].reduce((a, b) => a + b, 0);
+    if (unidades > MAX_UNIDADES_PEDIDO_PUBLICO) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Pelo site, até ${MAX_UNIDADES_PEDIDO_PUBLICO} unidades por pedido. Para mais, fale com a revenda pelo WhatsApp.`,
+      };
+    }
+  }
+
+  const resolved: Array<{ produto_id: number; quantidade: number; preco: number; name: string }> = [];
+  for (const [produtoId, quantidade] of porProduto) {
     if (publico && quantidade > MAX_UNIDADES_PUBLICO) {
       return {
         ok: false,
@@ -130,6 +155,11 @@ export async function createPedido(tenant: string, input: CreatePedidoInput): Pr
     if (bairro && bairro.ativo === 1) {
       taxaEntrega = bairro.taxa_entrega;
     }
+  }
+
+  if (input.aposValidar) {
+    const recusa = await input.aposValidar();
+    if (recusa) return { ok: false, status: recusa.status, error: recusa.error };
   }
 
   const subtotal = resolved.reduce((acc, i) => acc + i.preco * i.quantidade, 0);

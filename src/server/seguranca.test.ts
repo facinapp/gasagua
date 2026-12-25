@@ -693,3 +693,57 @@ test("PIN: o token da equipe nunca cria nem troca o PIN do dono", async () => {
   assert.equal((await req("POST", "/api/owner/pin", { pin: "246813", senha_atual: "senha123" }, equipe)).status, 403);
   assert.equal((await req("GET", "/api/owner/status", undefined, { "x-facin-tenant": revenda.tenant })).body.hasPin, false);
 });
+
+test("público: o teto soma as linhas do mesmo produto e limita o pedido inteiro", async () => {
+  const { req, sqlite } = setup();
+  const revenda = await criarRevenda(req, "Revenda Linhas");
+  const ids = await produtos(req, revenda.tenant);
+  const qs = `?tenant=${revenda.tenant}`;
+  sqlite.prepare("UPDATE produtos SET stock = 100 WHERE tenant_id = ?").run(revenda.tenant);
+  const total = () => (sqlite.prepare("SELECT SUM(stock) AS s FROM produtos WHERE tenant_id = ?").get(revenda.tenant) as { s: number }).s;
+  const antes = total();
+  // O mesmo produto em 10 linhas de 10 unidades: 100 unidades num pedido só.
+  const repetido = Array.from({ length: 10 }, () => ({ produto_id: ids[0], quantidade: 10 }));
+  for (let i = 0; i < 3; i++) {
+    const r = await req("POST", `/api/public/pedidos${qs}`, pedido(ids[0], { itens: repetido }), { "cf-connecting-ip": `203.0.113.${160 + i}` });
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+  }
+  // Duas linhas de 6 do mesmo produto passam do teto de 10 por produto.
+  assert.equal((await req("POST", `/api/public/pedidos${qs}`, pedido(ids[0], {
+    itens: [{ produto_id: ids[0], quantidade: 6 }, { produto_id: ids[0], quantidade: 6 }],
+  }))).status, 400);
+  // Vários produtos: no máximo 20 unidades no pedido.
+  const muitos = ids.slice(0, 3).map((id) => ({ produto_id: id, quantidade: 10 }));
+  assert.equal((await req("POST", `/api/public/pedidos${qs}`, pedido(ids[0], { itens: muitos }))).status, 400);
+  assert.equal(total(), antes, "o estoque baixou com pedido recusado");
+  // Duas linhas do mesmo produto dentro do teto: um item só, baixa somada.
+  const ok = await req("POST", `/api/public/pedidos${qs}`, pedido(ids[0], {
+    itens: [{ produto_id: ids[0], quantidade: 2 }, { produto_id: ids[0], quantidade: 3 }],
+  }));
+  assert.equal(ok.status, 201, JSON.stringify(ok.body));
+  assert.equal(total(), antes - 5);
+});
+
+test("público: erro de formulário não conta no limite; consulta conta por revenda", async () => {
+  const { req } = setup();
+  const a = await criarRevenda(req, "Revenda Form A");
+  const b = await criarRevenda(req, "Revenda Form B");
+  const [produto] = await produtos(req, a.tenant);
+  const ip = { "cf-connecting-ip": "203.0.113.170" };
+  // 40 pedidos com o formulário errado (sem nome, sem telefone) não pesam.
+  for (let i = 0; i < 40; i++) {
+    const r = await req("POST", `/api/public/pedidos?tenant=${a.tenant}`, pedido(produto, { nome: "", telefone: "123" }), ip);
+    assert.equal(r.status, 400);
+  }
+  const certo = await req("POST", `/api/public/pedidos?tenant=${a.tenant}`, pedido(produto), ip);
+  assert.equal(certo.status, 201, JSON.stringify(certo.body));
+  // Consulta: bloqueada na revenda A, o mesmo IP ainda consulta na B.
+  const codigo = certo.body.identifier as string;
+  const ipC = { "cf-connecting-ip": "203.0.113.171" };
+  let ultimo = 0;
+  for (let i = 0; i < 21; i++) {
+    ultimo = (await req("GET", `/api/public/pedidos/${codigo}?tenant=${a.tenant}&telefone=(81) 98888-7777`, undefined, ipC)).status;
+  }
+  assert.equal(ultimo, 429);
+  assert.equal((await req("GET", `/api/public/pedidos/${codigo}?tenant=${b.tenant}&telefone=(81) 98888-7777`, undefined, ipC)).status, 404);
+});

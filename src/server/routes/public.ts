@@ -11,11 +11,14 @@
  * então acompanhar o pedido pede o código E o telefone de quem pediu; só
  * o código, ou só o telefone, não mostra nada.
  *
- * Limites (core/limite.ts, `tentar`): pedido novo, 10 por hora por IP em
- * cada revenda (LIMITE_PUBLICO; sem teto por loja, que deixaria qualquer
- * um travar a revenda de fora) e no máximo 10 unidades de cada produto;
- * consulta, 10 a cada 15 min por IP (LIMITE_CONSULTA), contando acerto e
- * erro. Revenda que não existe dá 404 antes de ler plano ou criar linha.
+ * Limites (core/limite.ts, `tentar`): pedido novo, LIMITE_PUBLICO por IP em
+ * cada revenda (`pub:<tenant>:<ip>`), contado só depois de o pedido passar
+ * na validação (erro de formulário não pesa em quem divide o IP); sem teto
+ * por loja, que deixaria qualquer um travar a revenda de fora. No máximo 10
+ * unidades de cada produto (somando as linhas) e 20 no pedido. Consulta,
+ * LIMITE_CONSULTA por IP em cada revenda (`consulta:<tenant>:<ip>`),
+ * contando acerto e erro. Revenda que não existe dá 404 antes de ler plano
+ * ou criar linha.
  * A vitrine mostra se o produto tem estoque, não quantas unidades.
  */
 import { Hono } from "hono";
@@ -23,7 +26,7 @@ import { get, query } from "../db.ts";
 import { tenantId, DEFAULT_TENANT } from "../lib/tenancy.ts";
 import { getSettings, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
 import {
-  LIMITE_PUBLICO, LIMITE_CONSULTA, ipDoPedido, tentar, devolverTentativa, mensagemBloqueio,
+  LIMITE_PUBLICO, LIMITE_CONSULTA, ipDoPedido, tentar, mensagemBloqueio,
 } from "../core/limite.ts";
 import { createPedido } from "../lib/create-pedido.ts";
 import { getPedidoByIdentifier, listPedidoItens } from "../lib/pedidos.ts";
@@ -75,7 +78,7 @@ async function pedidoDoTelefone(
   telefoneRaw: string,
 ): Promise<{ pedido: Record<string, unknown> } | { error: string; status: 400 | 404 | 429 }> {
   // Conta toda consulta, certa ou errada, antes de procurar.
-  const espera = await tentar([[`consulta:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
+  const espera = await tentar([[`consulta:${tenant}:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
   if (espera > 0) return { error: mensagemBloqueio(espera), status: 429 };
   const codigo = String(codigoRaw ?? "").trim().toUpperCase();
   if (!codigo || !isValidPhoneBR(telefoneRaw ?? "")) {
@@ -150,8 +153,6 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
   } | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
   const chave = `pub:${tenant}:${ipDoPedido(c)}`;
-  const espera = await tentar([[chave, LIMITE_PUBLICO]]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
 
   const result = await createPedido(tenant, {
     nome: String(body.nome ?? ""),
@@ -165,12 +166,14 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
       produto_id: Number(i.produto_id ?? 0),
       quantidade: Number(i.quantidade ?? 0),
     })),
+    // Conta só o pedido que passou na validação (erro de formulário não pesa
+    // no limite de quem divide o IP), antes de gravar qualquer linha.
+    aposValidar: async () => {
+      const espera = await tentar([[chave, LIMITE_PUBLICO]]);
+      return espera > 0 ? { status: 429 as const, error: mensagemBloqueio(espera) } : null;
+    },
   });
-  if (!result.ok) {
-    // Formulário com erro não criou nada: não pesa no limite.
-    if (result.status === 400) await devolverTentativa(chave);
-    return c.json({ error: result.error }, result.status);
-  }
+  if (!result.ok) return c.json({ error: result.error }, result.status);
 
   const settings = await getSettings(tenant);
   const shopName = nomeDaLoja(settings, tenant, c.env as Record<string, unknown>);
