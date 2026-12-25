@@ -47,6 +47,7 @@ export function PedidosView({ onAuth, podeLancar = true }: { onAuth: () => void;
               <p class="item-title">{p.identifier}</p>
               <p class="item-meta">
                 {p.cliente_name || "Cliente"}
+                {p.nome_pedido && p.nome_pedido !== p.cliente_name ? ` (pediu como ${p.nome_pedido})` : ""}
                 {p.tipo_entrega === "retirada" ? " · Retirada" : p.bairro ? ` · ${p.bairro}` : ""}
               </p>
             </div>

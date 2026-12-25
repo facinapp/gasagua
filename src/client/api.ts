@@ -129,6 +129,8 @@ export interface Pedido {
   created_at?: string;
   cliente_name?: string;
   cliente_phone?: string;
+  /** Nome digitado no pedido (pode diferir da ficha do telefone). */
+  nome_pedido?: string;
 }
 
 export interface PedidoItem {

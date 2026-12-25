@@ -121,6 +121,10 @@ CREATE TABLE IF NOT EXISTS pedidos (
   total REAL NOT NULL DEFAULT 0,
   forma_pagamento TEXT NOT NULL DEFAULT '',
   pagamento_confirmado INTEGER NOT NULL DEFAULT 0,
+  -- Nome digitado no pedido. O pedido com o telefone de um cliente já
+  -- cadastrado fica ligado à ficha dele sem mexer nela; o painel mostra
+  -- este nome quando difere da ficha (alguém pediu com o telefone alheio?).
+  nome_pedido TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
 );

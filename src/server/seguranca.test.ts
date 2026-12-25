@@ -829,3 +829,30 @@ test("corrida: dois cadastros ao mesmo tempo com o mesmo e-mail não deixam reve
   const soltas = sqlite.prepare("SELECT tenant_id FROM tenants WHERE tenant_id <> 'default' AND tenant_id NOT IN (SELECT tenant_id FROM tenant_contas)").all();
   assert.deepEqual(soltas, []);
 });
+
+test("tenant: ?tenant= com maiúscula acha a revenda; inválido dá 404 em vez de cair no piloto", async () => {
+  const { req } = setup();
+  const revenda = await criarRevenda(req, "Revenda Maiuscula");
+  const loja = await req("GET", `/api/public/loja?tenant=${revenda.tenant.toUpperCase()}`);
+  assert.equal(loja.status, 200);
+  assert.equal(loja.body.tenant, revenda.tenant);
+  assert.equal((await req("GET", "/api/public/loja?tenant=Loja!Errada")).status, 404);
+  assert.equal((await req("GET", "/api/public/produtos?tenant=a%20b")).status, 404);
+});
+
+test("pedido com o telefone de outro cliente guarda o nome digitado para o painel avisar", async () => {
+  const { req, sqlite } = setup();
+  const revenda = await criarRevenda(req, "Revenda Nome Digitado");
+  const [produto] = await produtos(req, revenda.tenant);
+  const qs = `?tenant=${revenda.tenant}`;
+  assert.equal((await req("POST", `/api/public/pedidos${qs}`, pedido(produto))).status, 201);
+  const golpe = await req("POST", `/api/public/pedidos${qs}`, pedido(produto, { nome: "Fulano Golpe", endereco: "Rua do Golpe, 9" }), { "cf-connecting-ip": "203.0.113.190" });
+  assert.equal(golpe.status, 201);
+  assert.ok(!JSON.stringify(golpe.body).includes("Maria Sigilo"));
+  const id = (sqlite.prepare("SELECT id FROM pedidos WHERE identifier = ?").get(golpe.body.identifier) as { id: number }).id;
+  const painel = await req("GET", `/api/owner/pedidos/${id}`, undefined, revenda.auth);
+  assert.equal(painel.status, 200, JSON.stringify(painel.body));
+  const p = (painel.body.pedido ?? painel.body) as Record<string, unknown>;
+  assert.equal(p.cliente_name, "Maria Sigilo");
+  assert.equal(p.nome_pedido, "Fulano Golpe");
+});

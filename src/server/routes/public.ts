@@ -24,7 +24,7 @@
  */
 import { Hono } from "hono";
 import { get, query } from "../db.ts";
-import { tenantId, DEFAULT_TENANT } from "../lib/tenancy.ts";
+import { tenantId, tenantDaQueryInvalido, DEFAULT_TENANT } from "../lib/tenancy.ts";
 import { getSettings, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
 import {
   LIMITE_PUBLICO, LIMITE_CONSULTA, ipDoPedido, tentar, mensagemBloqueio,
@@ -68,6 +68,8 @@ async function revendaExiste(tenant: string): Promise<boolean> {
 // Endereço inventado não lê plano nem cria linha nenhuma (antes cada slug
 // chutado em /api/public/loja ganhava uma linha em tenant_plano).
 publicRoutes.use("/api/public/*", async (c, next) => {
+  // `?tenant=` inválido não cai no piloto `default`: 404.
+  if (tenantDaQueryInvalido(c)) return c.json({ error: "Revenda não encontrada." }, 404);
   if (!(await revendaExiste(tenantId(c)))) return c.json({ error: "Revenda não encontrada." }, 404);
   await next();
 });

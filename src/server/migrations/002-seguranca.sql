@@ -9,6 +9,8 @@
 --    todas as revendas). Quem usava o Pix do Worker no tenant piloto
 --    continua com ele; as outras revendas cadastram o próprio Pix.
 --  - Troca de endereço registrada (só uma vez, antes de pagar).
+--  - Nome digitado no pedido (`pedidos.nome_pedido`): o painel avisa quando
+--    alguém pediu com o telefone de um cliente usando outro nome.
 --  - Tabela de tentativas para o limite de login, de cadastro, do pedido
 --    público e da consulta pública de pedido.
 --  - Tabela de endereços antigos: depois de uma troca, o slug de antes fica
@@ -29,6 +31,7 @@ ALTER TABLE configuracoes ADD COLUMN pix_chave TEXT NOT NULL DEFAULT '';
 ALTER TABLE configuracoes ADD COLUMN pix_nome TEXT NOT NULL DEFAULT '';
 ALTER TABLE configuracoes ADD COLUMN pix_cidade TEXT NOT NULL DEFAULT '';
 ALTER TABLE tenants ADD COLUMN slug_trocado_em TEXT NOT NULL DEFAULT '';
+ALTER TABLE pedidos ADD COLUMN nome_pedido TEXT NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS tentativas_login (chave TEXT PRIMARY KEY, tentativas INTEGER NOT NULL DEFAULT 0, janela_inicio INTEGER NOT NULL DEFAULT 0, bloqueado_ate INTEGER NOT NULL DEFAULT 0);
 INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT tenant_id, '', '' FROM owner_auth WHERE tenant_id NOT IN (SELECT tenant_id FROM tenants);
 CREATE TABLE IF NOT EXISTS slugs_antigos (slug TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')));

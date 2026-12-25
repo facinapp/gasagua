@@ -220,12 +220,12 @@ export async function createPedido(tenant: string, input: CreatePedidoInput): Pr
   const inserted = await run(
     `INSERT INTO pedidos (
        tenant_id, identifier, cliente_id, tipo_entrega, endereco, bairro,
-       taxa_entrega, status, origem, observacoes, total, forma_pagamento
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'recebido', ?, ?, ?, ?)`,
+       taxa_entrega, status, origem, observacoes, total, forma_pagamento, nome_pedido
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'recebido', ?, ?, ?, ?, ?)`,
     [
       tenant, identifier, clienteId, input.tipo_entrega, endereco, bairroNome,
       taxaEntrega, input.origem ?? "pedido_publico",
-      (input.observacoes ?? "").trim(), total, input.forma_pagamento,
+      (input.observacoes ?? "").trim(), total, input.forma_pagamento, nome,
     ],
   );
   const pedidoId = Number(inserted.lastInsertRowid);
