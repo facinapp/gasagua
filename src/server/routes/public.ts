@@ -5,17 +5,25 @@
  * Nada aqui toca dado de outro tenant.
  *
  * O gás vai até a casa do cliente: nenhuma rota daqui devolve endereço,
- * bairro, observações, nome ou telefone de cliente. O número do pedido
- * (PED-N) é sequencial e se adivinha, então acompanhar o pedido pede o
- * código E o telefone de quem pediu; só o código, ou só o telefone, não
- * mostra nada. Erros seguidos do mesmo IP bloqueiam a consulta.
+ * bairro, observações, nome ou telefone de cliente (nem na resposta do
+ * próprio pedido: o telefone de um cliente já cadastrado não traz o nome
+ * da ficha dele). O número do pedido (PED-N) é sequencial e se adivinha,
+ * então acompanhar o pedido pede o código E o telefone de quem pediu; só
+ * o código, ou só o telefone, não mostra nada.
+ *
+ * Limites (core/limite.ts, `tentar`): pedido novo, 10 por hora por IP em
+ * cada revenda (LIMITE_PUBLICO; sem teto por loja, que deixaria qualquer
+ * um travar a revenda de fora) e no máximo 10 unidades de cada produto;
+ * consulta, 10 a cada 15 min por IP (LIMITE_CONSULTA), contando acerto e
+ * erro. Revenda que não existe dá 404 antes de ler plano ou criar linha.
+ * A vitrine mostra se o produto tem estoque, não quantas unidades.
  */
 import { Hono } from "hono";
 import { get, query } from "../db.ts";
-import { tenantId } from "../lib/tenancy.ts";
+import { tenantId, DEFAULT_TENANT } from "../lib/tenancy.ts";
 import { getSettings, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
 import {
-  LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa, mensagemBloqueio,
+  LIMITE_PUBLICO, LIMITE_CONSULTA, ipDoPedido, tentar, devolverTentativa, mensagemBloqueio,
 } from "../core/limite.ts";
 import { createPedido } from "../lib/create-pedido.ts";
 import { getPedidoByIdentifier, listPedidoItens } from "../lib/pedidos.ts";
@@ -46,15 +54,28 @@ function pedidoPublico(p: Record<string, unknown>) {
   };
 }
 
-/** Pedido do código E do telefone, com limite de erros por IP. */
+/** Revenda existe? O piloto `default` sempre; as outras, com linha em `tenants`. */
+async function revendaExiste(tenant: string): Promise<boolean> {
+  if (tenant === DEFAULT_TENANT) return true;
+  return !!(await get("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]));
+}
+
+// Endereço inventado não lê plano nem cria linha nenhuma (antes cada slug
+// chutado em /api/public/loja ganhava uma linha em tenant_plano).
+publicRoutes.use("/api/public/*", async (c, next) => {
+  if (!(await revendaExiste(tenantId(c)))) return c.json({ error: "Revenda não encontrada." }, 404);
+  await next();
+});
+
+/** Pedido do código E do telefone, com limite de consultas por IP. */
 async function pedidoDoTelefone(
   c: Parameters<typeof ipDoPedido>[0],
   tenant: string,
   codigoRaw: string,
   telefoneRaw: string,
 ): Promise<{ pedido: Record<string, unknown> } | { error: string; status: 400 | 404 | 429 }> {
-  const chave = `consulta:${ipDoPedido(c)}`;
-  const espera = await segundosBloqueado([chave]);
+  // Conta toda consulta, certa ou errada, antes de procurar.
+  const espera = await tentar([[`consulta:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
   if (espera > 0) return { error: mensagemBloqueio(espera), status: 429 };
   const codigo = String(codigoRaw ?? "").trim().toUpperCase();
   if (!codigo || !isValidPhoneBR(telefoneRaw ?? "")) {
@@ -62,7 +83,6 @@ async function pedidoDoTelefone(
   }
   const pedido = await getPedidoByIdentifier(tenant, codigo) as Record<string, unknown> | null;
   if (!pedido || digitsOnly(String(pedido.cliente_phone ?? "")) !== digitsOnly(telefoneRaw)) {
-    await registrarTentativa(chave, LIMITE_IP);
     return { error: "Pedido não encontrado.", status: 404 };
   }
   return { pedido };
@@ -100,11 +120,12 @@ publicRoutes.get("/api/public/produtos", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const rows = await query(
-    `SELECT id, name, description, category, price, stock, unit
+    `SELECT id, name, description, category, price, unit, stock > 0 AS disponivel
      FROM produtos WHERE tenant_id = ? AND active = 1 ORDER BY category, name`,
     [tenant],
   );
-  return c.json({ produtos: rows });
+  // Nunca o custo nem o estoque exato: só se tem ou não.
+  return c.json({ produtos: rows.map((p) => ({ ...p, disponivel: !!(p as { disponivel: unknown }).disponivel })) });
 });
 
 publicRoutes.get("/api/public/bairros", async (c) => {
@@ -128,6 +149,9 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
     itens?: Array<{ produto_id?: number; quantidade?: number }>;
   } | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  const chave = `pub:${tenant}:${ipDoPedido(c)}`;
+  const espera = await tentar([[chave, LIMITE_PUBLICO]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
 
   const result = await createPedido(tenant, {
     nome: String(body.nome ?? ""),
@@ -142,7 +166,11 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
       quantidade: Number(i.quantidade ?? 0),
     })),
   });
-  if (!result.ok) return c.json({ error: result.error }, result.status);
+  if (!result.ok) {
+    // Formulário com erro não criou nada: não pesa no limite.
+    if (result.status === 400) await devolverTentativa(chave);
+    return c.json({ error: result.error }, result.status);
+  }
 
   const settings = await getSettings(tenant);
   const shopName = nomeDaLoja(settings, tenant, c.env as Record<string, unknown>);
@@ -158,8 +186,12 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
 
   return c.json({
     identifier: result.identifier,
-    pedido: result.pedido,
-    itens: result.itens,
+    // Sem cliente_name/cliente_phone/cliente_id: com o telefone de um
+    // cliente já cadastrado, a resposta trazia o nome da ficha dele.
+    pedido: pedidoPublico(result.pedido),
+    itens: (result.itens as Array<Record<string, unknown>>).map((i) => ({
+      produto_name: i.produto_name, quantidade: i.quantidade, preco_unitario: i.preco_unitario,
+    })),
     total: result.total,
     pix_payload: pixPayload,
   }, 201);

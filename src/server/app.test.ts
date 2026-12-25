@@ -2,6 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { get, run } from "./db.ts";
+
+// A resposta pública do pedido não traz id nem cliente (não vaza a ficha de
+// quem é dono do telefone), e a vitrine não mostra o estoque exato: os
+// testes leem isso direto do banco.
+async function pedidoDe(created: { body: Record<string, any> }) {
+  return (await get<{ id: number; cliente_id: number }>(
+    "SELECT id, cliente_id FROM pedidos WHERE identifier = ?", [created.body.identifier],
+  ))!;
+}
+async function estoque(produto: number, tenant = "default"): Promise<number> {
+  return (await get<{ stock: number }>("SELECT stock FROM produtos WHERE tenant_id = ? AND id = ?", [tenant, produto]))!.stock;
+}
 
 async function entrar(
   req: ReturnType<typeof setup>["req"],
@@ -67,16 +80,17 @@ test("API: seed do piloto carrega produtos, bairros e clientes", async () => {
 
 test("API: pedido público cria PED-N e baixa estoque", async () => {
   const { req } = setup();
-  const antes = await req("/api/public/produtos");
-  const stockAntes = antes.body.produtos.find((p: any) => p.id === 1).stock;
+  await req("/api/public/produtos");
+  const stockAntes = await estoque(1);
   const { res, body } = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
   assert.equal(res.status, 201);
   assert.equal(body.identifier, "PED-1");
   assert.equal(body.pedido.status, "recebido");
   assert.equal(body.total, 118); // 110 + taxa 8 Boa Viagem
   const depois = await req("/api/public/produtos");
-  const stockDepois = depois.body.produtos.find((p: any) => p.id === 1).stock;
-  assert.equal(stockDepois, stockAntes - 1);
+  assert.equal(depois.body.produtos.find((p: any) => p.id === 1).stock, undefined, "a vitrine mostrou o estoque exato");
+  assert.equal(depois.body.produtos.find((p: any) => p.id === 1).disponivel, true);
+  assert.equal(await estoque(1), stockAntes - 1);
   // Só o telefone não lista mais nada; código E telefone mostram o pedido,
   // sem endereço nem nome.
   const soTelefone = await req("/api/public/meus-pedidos?telefone=(81) 99999-8888");
@@ -117,28 +131,43 @@ test("API: retirada não exige endereço e não cobra taxa", async () => {
 
 test("API: estoque insuficiente responde 409 e não cria pedido", async () => {
   const { req } = setup();
-  const { res, body } = await req("/api/public/pedidos", {
+  await req("/api/health");
+  // Pelo site, no máximo 10 unidades de cada produto: um pedido só não zera o estoque.
+  const demais = await req("/api/public/pedidos", {
     method: "POST",
     body: PEDIDO({ itens: [{ produto_id: 1, quantidade: 999 }] }),
   });
+  assert.equal(demais.res.status, 400);
+  await run("UPDATE produtos SET stock = 3 WHERE tenant_id = 'default' AND id = 1");
+  const { res, body } = await req("/api/public/pedidos", {
+    method: "POST",
+    body: PEDIDO({ itens: [{ produto_id: 1, quantidade: 5 }] }),
+  });
   assert.equal(res.status, 409);
   assert.ok(String(body.error).includes("Estoque"));
-  const produtos = await req("/api/public/produtos");
-  assert.equal(produtos.body.produtos.find((p: any) => p.id === 1).stock, 40);
+  assert.ok(!/Disponível|: 3/.test(String(body.error)), "o 409 público disse quanto há em estoque");
+  assert.equal(await estoque(1), 3);
+  // O mesmo produto em duas linhas não passa do estoque.
+  const dobrado = await req("/api/public/pedidos", {
+    method: "POST",
+    body: PEDIDO({ itens: [{ produto_id: 1, quantidade: 2 }, { produto_id: 1, quantidade: 2 }] }),
+  });
+  assert.equal(dobrado.res.status, 409);
+  assert.equal(await estoque(1), 3);
 });
 
 test("API: cancelamento devolve itens ao estoque", async () => {
   const { req } = setup();
   const auth = await entrar(req);
   const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
-  const id = created.body.pedido.id;
-  const stockMeio = (await req("/api/public/produtos")).body.produtos.find((p: any) => p.id === 1).stock;
+  const { id } = await pedidoDe(created);
+  const stockMeio = await estoque(1);
   const cancel = await req(`/api/owner/pedidos/${id}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "cancelado" }),
   }, auth);
   assert.equal(cancel.res.status, 200);
   assert.equal(cancel.body.pedido.status, "cancelado");
-  const stockFim = (await req("/api/public/produtos")).body.produtos.find((p: any) => p.id === 1).stock;
+  const stockFim = await estoque(1);
   assert.equal(stockFim, stockMeio + 1);
 });
 
@@ -149,7 +178,7 @@ test("API: transições de status até entregue e caixa do dia", async () => {
     method: "POST",
     body: PEDIDO({ forma_pagamento: "dinheiro" }),
   });
-  const id = created.body.pedido.id;
+  const { id } = await pedidoDe(created);
   assert.equal((await req(`/api/owner/pedidos/${id}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "em_preparo" }),
   }, auth)).res.status, 200);
@@ -283,7 +312,7 @@ test("API: fila WhatsApp, opt-out e Hora de voltar", async () => {
   const fila = await req("/api/lembretes/fila", undefined, auth);
   assert.ok(fila.body.fila.length >= 1);
   assert.ok(fila.body.fila[0].whatsapp_link.includes("wa.me"));
-  const clienteId = created.body.pedido.cliente_id;
+  const clienteId = (await pedidoDe(created)).cliente_id;
   await req(`/api/owner/clientes/${clienteId}`, {
     method: "PATCH",
     body: JSON.stringify({ nao_receber_whatsapp: true }),

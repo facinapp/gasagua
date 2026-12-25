@@ -3,6 +3,11 @@
  *
  * Valida telefone com DDD, endereço quando for entrega, baixa estoque
  * sem deixar negativo e grava o pedido com status `recebido`.
+ *
+ * A baixa é uma instrução só por item (`stock = stock - ?` com
+ * `stock >= ?`): dois pedidos ao mesmo tempo não vendem o mesmo botijão.
+ * O pedido público tem teto de unidades por produto e não diz quanto há
+ * em estoque.
  */
 import { get, query, run } from "../db.ts";
 import { digitsOnly, isValidPhoneBR, formatPhoneBR } from "../../shared/format.ts";
@@ -31,9 +36,23 @@ export interface CreatePedidoInput {
   origem?: string;
 }
 
+/** Pedido público: até 10 unidades de cada produto. Mais que isso, pelo WhatsApp da revenda. */
+export const MAX_UNIDADES_PUBLICO = 10;
+/** Pedido público: até 10 linhas de produto. */
+export const MAX_ITENS_PUBLICO = 10;
+
 export type CreatePedidoResult =
   | { ok: true; pedido: Record<string, unknown>; itens: unknown[]; identifier: string; total: number }
   | { ok: false; status: 400 | 403 | 409; error: string };
+
+/** 409 de estoque. Na vitrine pública, sem dizer quantas unidades há. */
+function estoqueInsuficiente(nome: string, stock: number, publico: boolean): CreatePedidoResult {
+  return {
+    ok: false,
+    status: 409,
+    error: publico ? `Estoque insuficiente de ${nome}.` : `Estoque insuficiente de ${nome}. Disponível: ${stock}.`,
+  };
+}
 
 export async function createPedido(tenant: string, input: CreatePedidoInput): Promise<CreatePedidoResult> {
   const trava = await podeCriarPedido(tenant);
@@ -58,12 +77,16 @@ export async function createPedido(tenant: string, input: CreatePedidoInput): Pr
     }
   }
 
+  const publico = (input.origem ?? "pedido_publico") === "pedido_publico";
   const itensRaw = Array.isArray(input.itens) ? input.itens : [];
   if (itensRaw.length === 0) {
     return { ok: false, status: 400, error: "Escolha ao menos um produto." };
   }
+  if (publico && itensRaw.length > MAX_ITENS_PUBLICO) {
+    return { ok: false, status: 400, error: `Escolha até ${MAX_ITENS_PUBLICO} produtos por pedido.` };
+  }
 
-  const resolved: Array<{ produto_id: number; quantidade: number; preco: number; name: string; stock: number }> = [];
+  const resolved: Array<{ produto_id: number; quantidade: number; preco: number; name: string }> = [];
   for (const item of itensRaw) {
     const produtoId = Number(item.produto_id);
     const quantidade = Number(item.quantidade);
@@ -73,6 +96,13 @@ export async function createPedido(tenant: string, input: CreatePedidoInput): Pr
     if (!Number.isInteger(quantidade) || quantidade <= 0) {
       return { ok: false, status: 400, error: "Quantidade inválida." };
     }
+    if (publico && quantidade > MAX_UNIDADES_PUBLICO) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Pelo site, até ${MAX_UNIDADES_PUBLICO} unidades de cada produto. Para mais, fale com a revenda pelo WhatsApp.`,
+      };
+    }
     const produto = await get<{ id: number; name: string; price: number; stock: number; active: number }>(
       "SELECT id, name, price, stock, active FROM produtos WHERE tenant_id = ? AND id = ?",
       [tenant, produtoId],
@@ -80,20 +110,14 @@ export async function createPedido(tenant: string, input: CreatePedidoInput): Pr
     if (!produto || produto.active !== 1) {
       return { ok: false, status: 400, error: "Produto não encontrado ou indisponível." };
     }
-    const next = applyStockDecrement(produto.stock, quantidade);
-    if (next === null) {
-      return {
-        ok: false,
-        status: 409,
-        error: `Estoque insuficiente de ${produto.name}. Disponível: ${produto.stock}.`,
-      };
+    if (applyStockDecrement(produto.stock, quantidade) === null) {
+      return estoqueInsuficiente(produto.name, produto.stock, publico);
     }
     resolved.push({
       produto_id: produto.id,
       quantidade,
       preco: produto.price,
       name: produto.name,
-      stock: next,
     });
   }
 
@@ -120,18 +144,11 @@ export async function createPedido(tenant: string, input: CreatePedidoInput): Pr
   );
   const existing = clientes.find((c) => digitsOnly(c.phone) === phoneDigits);
   let clienteId: number;
-  if (existing && (input.origem ?? "pedido_publico") === "pedido_publico") {
+  if (existing && publico) {
     // Pedido público: quem digita o telefone de um cliente já cadastrado não
-    // troca o nome nem o endereço da ficha dele (só preenche o que está
-    // vazio). O endereço deste pedido fica no próprio pedido.
+    // mexe na ficha dele (nem nome, nem endereço, nem campo vazio). O nome
+    // e o endereço deste pedido ficam no próprio pedido.
     clienteId = existing.id;
-    await run(
-      `UPDATE clientes SET name = CASE WHEN name = '' THEN ? ELSE name END,
-       endereco = CASE WHEN endereco = '' THEN ? ELSE endereco END,
-       bairro = CASE WHEN bairro = '' THEN ? ELSE bairro END, updated_at = datetime('now')
-       WHERE tenant_id = ? AND id = ?`,
-      [nome, endereco, bairroNome, tenant, clienteId],
-    );
   } else if (existing) {
     clienteId = existing.id;
     await run(
@@ -148,12 +165,25 @@ export async function createPedido(tenant: string, input: CreatePedidoInput): Pr
     clienteId = Number(inserted.lastInsertRowid);
   }
 
-  // Baixa estoque e cria pedido.
+  // Baixa estoque numa instrução por item: só baixa se ainda houver. Se um
+  // item acabou no meio (outro pedido ao mesmo tempo), devolve os já baixados.
+  const baixados: typeof resolved = [];
   for (const item of resolved) {
-    await run(
-      "UPDATE produtos SET stock = ?, updated_at = datetime('now') WHERE tenant_id = ? AND id = ?",
-      [item.stock, tenant, item.produto_id],
+    const res = await run(
+      "UPDATE produtos SET stock = stock - ?, updated_at = datetime('now') WHERE tenant_id = ? AND id = ? AND stock >= ?",
+      [item.quantidade, tenant, item.produto_id, item.quantidade],
     );
+    if (!res.changes) {
+      for (const feito of baixados) {
+        await run(
+          "UPDATE produtos SET stock = stock + ?, updated_at = datetime('now') WHERE tenant_id = ? AND id = ?",
+          [feito.quantidade, tenant, feito.produto_id],
+        );
+      }
+      const agora = await get<{ stock: number }>("SELECT stock FROM produtos WHERE tenant_id = ? AND id = ?", [tenant, item.produto_id]);
+      return estoqueInsuficiente(item.name, agora?.stock ?? 0, publico);
+    }
+    baixados.push(item);
   }
 
   const identifier = await nextPedidoIdentifier();
