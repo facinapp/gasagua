@@ -19,7 +19,7 @@ const ACCESS_ENV = {
 function setup(envExtra: Record<string, unknown> = {}) {
   const { db } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never, ...envExtra };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: "suporte-teste", ...envExtra };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
     const res = await app.request(path, {
       ...init,
@@ -118,12 +118,12 @@ test("owner-strict: sessão por PIN → 200 com Access configurado", async () =>
   const { req } = setup(ACCESS_ENV);
   const setupPin = await req("/api/owner/setup", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
-  });
+    body: JSON.stringify({ pin: "432198" }),
+  }, { "x-facin-suporte": "suporte-teste" });
   assert.equal(setupPin.res.status, 200, JSON.stringify(setupPin.body));
   const login = await req("/api/owner/login", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
+    body: JSON.stringify({ pin: "432198" }),
   });
   assert.equal(login.res.status, 200, JSON.stringify(login.body));
   const token = login.body.token as string;
@@ -179,12 +179,12 @@ test("owner-strict: PIN troca a senha da conta e o login novo entra", async () =
   const { req } = setup(ACCESS_ENV);
   const pin = await req("/api/owner/setup", {
     method: "POST",
-    body: JSON.stringify({ pin: "2468" }),
-  });
+    body: JSON.stringify({ pin: "246813" }),
+  }, { "x-facin-suporte": "suporte-teste" });
   assert.equal(pin.res.status, 200);
   const loginPin = await req("/api/owner/login", {
     method: "POST",
-    body: JSON.stringify({ pin: "2468" }),
+    body: JSON.stringify({ pin: "246813" }),
   });
   assert.equal(loginPin.res.status, 200);
   const troca = await req("/api/auth/senha", {

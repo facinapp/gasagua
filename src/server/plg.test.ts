@@ -18,7 +18,7 @@ import {
 function setup(envExtra: Record<string, unknown> = {}) {
   const { db } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never, ...envExtra };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: "suporte-teste", ...envExtra };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
     const res = await app.request(path, {
       ...init,
@@ -35,11 +35,11 @@ const bearer = (token: string, tenant?: string) => ({
   ...(tenant ? { "x-facin-tenant": tenant } : {}),
 });
 
-async function dono(req: ReturnType<typeof setup>["req"], pin = "1357") {
+async function dono(req: ReturnType<typeof setup>["req"], pin = "135790") {
   const criado = await req("/api/owner/setup", {
     method: "POST",
     body: JSON.stringify({ pin }),
-  });
+  }, { "x-facin-suporte": "suporte-teste" });
   if (criado.res.status !== 200 && criado.res.status !== 409) {
     throw new Error(JSON.stringify(criado.body));
   }

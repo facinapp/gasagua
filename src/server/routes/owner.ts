@@ -12,10 +12,12 @@ import { tenantId } from "../lib/tenancy.ts";
 import {
   requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin,
   ownerHasPin, criarPinDaConta, verifyOwner, STATUS_DO_ENTREGADOR, RECORTE_ENTREGADOR,
+  requireDono, trocarPin,
 } from "../lib/auth.ts";
 import {
   LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
+import { signOwnerToken } from "../core/cripto.ts";
 import { getSettings, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
 import {
   canTransition, caixaDoDia, resumoDoDia, getPedido, listPedidoItens,
@@ -53,7 +55,7 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
   if (await ownerHasPin(c, tenant)) {
     return c.json({ error: "PIN já criado para esta revenda — entre com o PIN." }, 409);
   }
-  const result = await setupOwnerPin(c, tenant, pin);
+  const result = await setupOwnerPin(c as never, tenant, pin);
   if (!result.ok) {
     if (result.status === 409) return c.json({ error: "Entre com a conta da revenda para criar o PIN." }, 401);
     return c.json({ error: result.error }, result.status ?? 400);
@@ -73,6 +75,26 @@ ownerRoutes.post("/api/owner/login", async (c) => {
   if (!result.ok) return c.json({ error: result.error }, 401);
   await limparTentativas(chaveConta);
   return c.json({ ok: true, token: result.token, tenant });
+});
+
+// Trocar (ou criar) o PIN: só o dono, e com o PIN atual ou a senha da conta
+// quando já há PIN. O token da equipe nunca chega aqui (requireDono). Errar o
+// PIN atual conta no mesmo limite do login por PIN.
+ownerRoutes.post("/api/owner/pin", async (c) => {
+  const tenant = tenantId(c as never);
+  if (!(await requireDono(c as never))) return c.json({ error: "Login necessário." }, 401);
+  const body = await c.req.json().catch(() => null) as { pin?: string; pin_atual?: string; senha_atual?: string } | null;
+  const chaveConta = `pin:${tenant}`;
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  const result = await trocarPin(tenant, String(body?.pin ?? ""), {
+    pin: body?.pin_atual ? String(body.pin_atual) : undefined,
+    senha: body?.senha_atual ? String(body.senha_atual) : undefined,
+  });
+  if (!result.ok) return c.json({ error: result.error }, result.status);
+  await limparTentativas(chaveConta);
+  // Segredo novo: os tokens antigos caem; o dono segue com este.
+  return c.json({ ok: true, token: await signOwnerToken(result.segredo, tenant, 24 * 60 * 60), tenant });
 });
 
 ownerRoutes.get("/api/owner/status", async (c) => {

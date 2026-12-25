@@ -25,6 +25,8 @@ export function AjustesView({
   const [slug, setSlug] = useState("");
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
+  const [pinNovo, setPinNovo] = useState("");
+  const [pinAtual, setPinAtual] = useState("");
   const [msg, setMsg] = useState("");
   const [falha, setFalha] = useState("");
   const [pix, setPix] = useState(false);
@@ -95,6 +97,28 @@ export function AjustesView({
       setMsg("Senha da conta atualizada.");
     } catch (err) {
       setFalha(mensagemDeErro(err, "Não foi possível atualizar a senha."));
+    }
+  }
+
+  async function salvarPin() {
+    setFalha("");
+    setMsg("");
+    if (!/^\d{6,8}$/.test(pinNovo)) {
+      setFalha("O PIN novo tem de 6 a 8 dígitos.");
+      return;
+    }
+    try {
+      // Já havendo PIN, o servidor confere o campo como PIN atual ou como senha da conta.
+      const res = await api<{ token?: string; tenant?: string }>("POST", "/api/owner/pin", {
+        pin: pinNovo, pin_atual: pinAtual, senha_atual: pinAtual,
+      });
+      // Trocar o PIN derruba os tokens antigos: o servidor devolve um novo.
+      if (res.token) setToken(res.token, res.tenant || getTenant() || undefined);
+      setPinNovo("");
+      setPinAtual("");
+      setMsg("PIN da empresa atualizado.");
+    } catch (err) {
+      setFalha(mensagemDeErro(err, "Não foi possível trocar o PIN."));
     }
   }
 
@@ -269,6 +293,12 @@ export function AjustesView({
           <Field id="email-ajuste" label="E-mail" type="email" value={email} onInput={(e) => setEmail((e.target as HTMLInputElement).value)} />
           <Field id="senha-ajuste" label="Senha nova" type="password" autoComplete="new-password" value={senha} onInput={(e) => setSenha((e.target as HTMLInputElement).value)} />
           <button type="button" class="btn-secondary" onClick={salvarSenha}>Salvar senha</button>
+
+          <h2 class="block-title">PIN da empresa</h2>
+          <p class="item-meta">PIN novo de 6 a 8 dígitos. Se já existe um PIN, confirme com o PIN atual ou com a senha da conta. Quem estava logado com o PIN antigo sai.</p>
+          <Field id="pin-atual" label="PIN atual ou senha da conta" type="password" autoComplete="current-password" value={pinAtual} onInput={(e) => setPinAtual((e.target as HTMLInputElement).value)} />
+          <Field id="pin-novo" label="PIN novo" type="password" inputMode="numeric" autoComplete="new-password" value={pinNovo} onInput={(e) => setPinNovo((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 8))} />
+          <button type="button" class="btn-secondary" onClick={salvarPin}>Salvar PIN</button>
 
           <button type="button" class="btn-text" onClick={onSair}>Sair</button>
         </>

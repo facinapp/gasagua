@@ -12,7 +12,7 @@ import { comoDono } from "./test-helpers.ts";
 function setup(envExtra: Record<string, unknown> = {}) {
   const { db, sqlite } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never, ...envExtra };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: "suporte-teste", ...envExtra };
   const req = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const res = await app.request(path, {
       method,
@@ -94,11 +94,11 @@ test("setup: PIN de outra revenda dá 404; revenda cadastrada sem token não gan
   const login = await req("POST", "/api/owner/login", { pin: "1234" }, { "x-facin-tenant": vitima.tenant });
   assert.equal(login.status, 401);
   // Com o banco já tendo donos, o piloto `default` também não cria PIN sem token.
-  const piloto = await req("POST", "/api/owner/setup", { pin: "1234" });
+  const piloto = await req("POST", "/api/owner/setup", { pin: "123456" }, { "x-facin-suporte": "suporte-teste" });
   assert.equal(piloto.status, 404);
   // Logado na conta, o dono cria o PIN uma vez.
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "8642" }, vitima.auth)).status, 200);
-  assert.equal((await req("POST", "/api/owner/login", { pin: "8642" }, { "x-facin-tenant": vitima.tenant })).status, 200);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "864213" }, vitima.auth)).status, 200);
+  assert.equal((await req("POST", "/api/owner/login", { pin: "864213" }, { "x-facin-tenant": vitima.tenant })).status, 200);
 });
 
 test("guarda: sem token é 401 mesmo sem PIN; token de outra revenda e header do Access também", async () => {
@@ -124,12 +124,12 @@ test("guarda: sem token é 401 mesmo sem PIN; token de outra revenda e header do
 
 test("limite: 5 PINs errados bloqueiam o 6º, até o certo; senha e cadastro também", async () => {
   const { req } = setup();
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "2468" })).status, 200);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "246813" }, { "x-facin-suporte": "suporte-teste" })).status, 200);
   for (let i = 0; i < 5; i++) {
     const r = await req("POST", "/api/owner/login", { pin: "1111" }, { "cf-connecting-ip": "203.0.113.9" });
     assert.equal(r.status, 401);
   }
-  const bloqueado = await req("POST", "/api/owner/login", { pin: "2468" }, { "cf-connecting-ip": "203.0.113.10" });
+  const bloqueado = await req("POST", "/api/owner/login", { pin: "246813" }, { "cf-connecting-ip": "203.0.113.10" });
   assert.equal(bloqueado.status, 429);
   assert.match(String(bloqueado.body.error), /tentativas|minuto/i);
 
@@ -446,7 +446,7 @@ test("B1 cadastro: quem se cadastra com o nome de uma revenda antiga ganha outro
 
 test("limite: 30 PINs errados em paralelo, no máximo 5 conferidos", async () => {
   const { req } = setup();
-  assert.equal((await req("POST", "/api/owner/setup", { pin: "2468" })).status, 200);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "246813" }, { "x-facin-suporte": "suporte-teste" })).status, 200);
   const rajada = await Promise.all(Array.from({ length: 30 }, (_, i) =>
     req("POST", "/api/owner/login", { pin: String(1000 + i) }, { "cf-connecting-ip": `203.0.113.${100 + i}` })));
   const conferidos = rajada.filter((r) => r.status !== 429).length;
@@ -636,4 +636,60 @@ test("google: id plantado pelo código antigo não abre a conta da vítima com a
   const dona = await req("POST", "/api/auth/google", { id_token: "token-ok" }, { "cf-connecting-ip": "198.51.100.231" });
   assert.equal(dona.status, 200, JSON.stringify(dona.body));
   assert.equal(dona.body.tenant, vitima.tenant);
+});
+
+test("PIN: o piloto só cria o primeiro PIN com o segredo do suporte; PIN novo tem de 6 a 8 dígitos", async () => {
+  const { req } = setup();
+  // Banco vazio: sem o segredo (ou com um errado), 404 e nada criado.
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "246813" })).status, 404);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "246813" }, { "x-facin-suporte": "chute" })).status, 404);
+  assert.equal((await req("GET", "/api/owner/status")).body.hasPin, false);
+  // Com o segredo: 4 dígitos não serve mais para PIN novo.
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "1234" }, { "x-facin-suporte": "suporte-teste" })).status, 400);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "246813" }, { "x-facin-suporte": "suporte-teste" })).status, 200);
+  // Revenda logada na conta também cria o PIN com 6 a 8 dígitos.
+  const revenda = await criarRevenda(req, "Revenda Pin Novo");
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "1234" }, revenda.auth)).status, 400);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "13579135" }, revenda.auth)).status, 200);
+});
+
+test("PIN: o PIN antigo de 4 dígitos ainda entra; trocar pede o PIN atual ou a senha e derruba os tokens", async () => {
+  const { req, sqlite } = setup();
+  const revenda = await criarRevenda(req, "Revenda Troca Pin");
+  // PIN de 4 dígitos criado antes do deploy (hash PBKDF2 do núcleo).
+  const { hashPin } = await import("./core/cripto.ts");
+  sqlite.prepare("UPDATE owner_auth SET pin_hash = ? WHERE tenant_id = ?").run(await hashPin("4321"), revenda.tenant);
+  const t = { "x-facin-tenant": revenda.tenant };
+  const login = await req("POST", "/api/owner/login", { pin: "4321" }, { ...t, "cf-connecting-ip": "203.0.113.150" });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  const tokenPin = { authorization: `Bearer ${login.body.token}`, ...t };
+  // Só o token (roubado ou esquecido aberto) não troca o PIN.
+  assert.equal((await req("POST", "/api/owner/pin", { pin: "999999" }, tokenPin)).status, 401);
+  assert.equal((await req("POST", "/api/owner/pin", { pin: "999999", pin_atual: "0000" }, tokenPin)).status, 401);
+  assert.equal((await req("POST", "/api/owner/pin", { pin: "999999", senha_atual: "chute123" }, tokenPin)).status, 401);
+  // PIN novo de 4 dígitos: recusado.
+  assert.equal((await req("POST", "/api/owner/pin", { pin: "9999", pin_atual: "4321" }, tokenPin)).status, 400);
+  const troca = await req("POST", "/api/owner/pin", { pin: "999999", pin_atual: "4321" }, tokenPin);
+  assert.equal(troca.status, 200, JSON.stringify(troca.body));
+  // O token antigo caiu; o novo entra; o PIN antigo não.
+  assert.equal((await req("GET", "/api/owner/clientes", undefined, tokenPin)).status, 401);
+  const novo = { authorization: `Bearer ${troca.body.token}`, ...t };
+  assert.equal((await req("GET", "/api/owner/clientes", undefined, novo)).status, 200);
+  assert.equal((await req("POST", "/api/owner/login", { pin: "4321" }, { ...t, "cf-connecting-ip": "203.0.113.151" })).status, 401);
+  // Com a senha da conta também troca.
+  const pelaSenha = await req("POST", "/api/owner/pin", { pin: "11223344", senha_atual: "senha123" }, novo);
+  assert.equal(pelaSenha.status, 200, JSON.stringify(pelaSenha.body));
+  assert.equal((await req("POST", "/api/owner/login", { pin: "11223344" }, { ...t, "cf-connecting-ip": "203.0.113.152" })).status, 200);
+});
+
+test("PIN: o token da equipe nunca cria nem troca o PIN do dono", async () => {
+  const { req } = setup();
+  const revenda = await criarRevenda(req, "Revenda Equipe Pin");
+  await req("POST", `/api/suporte/plano?tenant=${revenda.tenant}`, { plano: "pago" }, { "x-facin-suporte": "suporte-teste" });
+  assert.equal((await req("POST", "/api/owner/pessoas", { nome: "Zé", email: "ze@pin.com", senha: "senha123", papel: "atendente" }, revenda.auth)).status, 201);
+  const login = await req("POST", "/api/auth/login", { email: "ze@pin.com", senha: "senha123" });
+  const equipe = { authorization: `Bearer ${login.body.token}`, "x-facin-tenant": revenda.tenant };
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "246813" }, equipe)).status, 401);
+  assert.equal((await req("POST", "/api/owner/pin", { pin: "246813", senha_atual: "senha123" }, equipe)).status, 403);
+  assert.equal((await req("GET", "/api/owner/status", undefined, { "x-facin-tenant": revenda.tenant })).body.hasPin, false);
 });

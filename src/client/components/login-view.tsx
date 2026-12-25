@@ -60,8 +60,9 @@ export function LoginView({ onReady }: { onReady: () => void }) {
 
   async function enviarPin() {
     setErro("");
-    if (!/^\d{4,8}$/.test(pin)) {
-      setErro("O PIN tem de 4 a 8 dígitos.");
+    // PIN novo: 6 a 8 dígitos. Entrar com um PIN antigo de 4 dígitos ainda vale.
+    if (!hasPin ? !/^\d{6,8}$/.test(pin) : !/^\d{4,8}$/.test(pin)) {
+      setErro(hasPin ? "O PIN tem de 4 a 8 dígitos." : "O PIN novo tem de 6 a 8 dígitos.");
       return;
     }
     setLoading(true);
@@ -162,8 +163,8 @@ export function LoginView({ onReady }: { onReady: () => void }) {
         <form onSubmit={(e) => { e.preventDefault(); void enviarPin(); }}>
           <p class="lede">
             {hasPin
-              ? "Digite o PIN de 4 a 8 dígitos desta empresa."
-              : "Na primeira vez, escolha um PIN de 4 a 8 dígitos. Só o hash fica guardado."}
+              ? "Digite o PIN desta empresa."
+              : "Na primeira vez, escolha um PIN de 6 a 8 dígitos. Só o hash fica guardado."}
           </p>
           <Field
             id="pin"

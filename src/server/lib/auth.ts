@@ -25,7 +25,9 @@
  * pessoas, configurações e troca de endereço ficam só com o dono.
  */
 import { get, query, run } from "../db.ts";
-import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, hashLegado, isValidPin, generateJwtSecret } from "../core/cripto.ts";
+import {
+  signOwnerToken, verifyOwnerToken, hashPin, verifyPin, hashLegado, isValidPin, isValidPinNovo, generateJwtSecret,
+} from "../core/cripto.ts";
 import { tenantId, DEFAULT_TENANT } from "./tenancy.ts";
 
 export type Papel = "dono" | "atendente" | "entregador";
@@ -39,7 +41,10 @@ export interface OwnerClaims {
   contaId?: number;
 }
 
-export { isValidPin };
+export { isValidPin, isValidPinNovo };
+
+/** Mensagem do PIN novo (criar ou trocar). O login aceita os antigos de 4 dígitos. */
+export const ERRO_PIN_NOVO = "PIN inválido. Use de 6 a 8 dígitos.";
 
 interface OwnerAuthRow {
   pin_hash: string;
@@ -66,14 +71,36 @@ export async function ownerHasPin(_c: unknown, tenant: string): Promise<boolean>
   return row !== null && row.pin_hash !== "";
 }
 
+/** Comparação em tempo constante (não vaza o tamanho do prefixo certo). */
+function iguais(a: string, b: string): boolean {
+  const x = new TextEncoder().encode(a);
+  const y = new TextEncoder().encode(b);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
+}
+
+/**
+ * O pedido traz o segredo do suporte (`x-facin-suporte` igual a
+ * FACIN_SUPORTE_TOKEN)? Sem o segredo configurado no Worker, nunca.
+ */
+export function pedidoDoSuporte(c: Ctx): boolean {
+  const segredo = c.env?.FACIN_SUPORTE_TOKEN;
+  if (typeof segredo !== "string" || !segredo) return false;
+  return iguais(segredo, c.req?.header?.("x-facin-suporte") ?? "");
+}
+
 /**
  * Primeiro PIN do tenant piloto (`default`), só numa instalação nova, quando
- * ainda não existe nenhuma linha em `owner_auth`. Revendas de verdade nascem
- * no cadastro já com a linha criada, então nunca passam por aqui, e ninguém
+ * ainda não existe nenhuma linha em `owner_auth`, e só pelo suporte (header
+ * `x-facin-suporte` com FACIN_SUPORTE_TOKEN): num banco sem conta nenhuma, o
+ * primeiro anônimo criava o PIN do piloto. Revendas de verdade nascem no
+ * cadastro já com a linha criada, então nunca passam por aqui, e ninguém
  * "reserva" ou toma uma revenda criando um PIN para ela.
  */
-export async function podeCriarPrimeiroPin(tenant: string): Promise<boolean> {
+export async function podeCriarPrimeiroPin(tenant: string, c?: Ctx): Promise<boolean> {
   if (tenant !== DEFAULT_TENANT) return false;
+  if (!c || !pedidoDoSuporte(c)) return false;
   const any = await get<{ count: number }>("SELECT COUNT(*) as count FROM owner_auth").catch(() => null);
   return (any?.count ?? 0) === 0;
 }
@@ -84,15 +111,15 @@ export async function podeCriarPrimeiroPin(tenant: string): Promise<boolean> {
  * Nunca sobrescreve uma linha existente de `owner_auth`.
  */
 export async function setupOwnerPin(
-  _c: unknown,
+  c: Ctx,
   tenant: string,
   pin: string,
 ): Promise<{ ok: boolean; status?: 400 | 404 | 409; error?: string }> {
   if (await getOwnerAuth(tenant)) return { ok: false, status: 409, error: "O acesso desta revenda já está criado — entre com o PIN ou com a conta." };
-  if (!(await podeCriarPrimeiroPin(tenant))) {
+  if (!(await podeCriarPrimeiroPin(tenant, c))) {
     return { ok: false, status: 404, error: "Revenda não encontrada. Para criar a sua, faça o cadastro com e-mail e senha." };
   }
-  if (!isValidPin(pin)) return { ok: false, status: 400, error: "PIN inválido. Use de 4 a 8 dígitos." };
+  if (!isValidPinNovo(pin)) return { ok: false, status: 400, error: ERRO_PIN_NOVO };
   const res = await run(
     "INSERT OR IGNORE INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, ?, ?)",
     [tenant, await hashPin(pin), generateJwtSecret()],
@@ -261,14 +288,14 @@ export async function requireDono(c: Ctx): Promise<OwnerClaims | null> {
 
 /**
  * PIN de uma revenda que entrou pela conta (e-mail/Google): só com o token do
- * dono, e só quando ainda não há PIN. Trocar um PIN existente fica com o
- * suporte.
+ * dono, e só quando ainda não há PIN. Trocar um PIN existente é por
+ * `trocarPin`, que pede o PIN atual ou a senha da conta.
  */
 export async function criarPinDaConta(
   tenant: string,
   pin: string,
 ): Promise<{ ok: boolean; status?: 400 | 409; error?: string }> {
-  if (!isValidPin(pin)) return { ok: false, status: 400, error: "PIN inválido. Use de 4 a 8 dígitos." };
+  if (!isValidPinNovo(pin)) return { ok: false, status: 400, error: ERRO_PIN_NOVO };
   const res = await run(
     "UPDATE owner_auth SET pin_hash = ?, updated_at = datetime('now') WHERE tenant_id = ? AND pin_hash = ''",
     [await hashPin(pin), tenant],
@@ -285,4 +312,41 @@ export async function girarSegredo(tenant: string): Promise<string> {
   const novo = generateJwtSecret();
   await run("UPDATE owner_auth SET jwt_secret = ?, updated_at = datetime('now') WHERE tenant_id = ?", [novo, tenant]);
   return novo;
+}
+
+/**
+ * Troca (ou cria) o PIN do dono. Já havendo PIN, pede o PIN atual OU a senha
+ * de uma conta de dono da revenda: só o token (de um aparelho esquecido
+ * aberto, ou roubado) não basta para trocar o PIN e tirar o dono. Quem chama
+ * confere o token do dono e conta a tentativa no limite. Troca o segredo do
+ * tenant: todo token antigo, do dono e da equipe, cai. Devolve o segredo novo.
+ */
+export async function trocarPin(
+  tenant: string,
+  pinNovo: string,
+  atual: { pin?: string; senha?: string },
+): Promise<{ ok: true; segredo: string } | { ok: false; status: 400 | 401; error: string }> {
+  if (!isValidPinNovo(pinNovo)) return { ok: false, status: 400, error: ERRO_PIN_NOVO };
+  const row = await getOwnerAuth(tenant);
+  if (!row) return { ok: false, status: 401, error: "Login necessário." };
+  if (row.pin_hash) {
+    let confere = false;
+    if (atual.pin && isValidPin(atual.pin)) confere = await verifyPin(atual.pin, row.pin_hash);
+    if (!confere && atual.senha) {
+      const donos = await query<{ senha_hash: string; papel: string | null }>(
+        "SELECT senha_hash, papel FROM tenant_contas WHERE tenant_id = ? AND senha_hash <> ''",
+        [tenant],
+      );
+      for (const conta of donos) {
+        if (papelDono(conta.papel) && await verifyPin(atual.senha, conta.senha_hash)) { confere = true; break; }
+      }
+    }
+    if (!confere) return { ok: false, status: 401, error: "Informe o PIN atual ou a senha da conta." };
+  }
+  const segredo = generateJwtSecret();
+  await run(
+    "UPDATE owner_auth SET pin_hash = ?, jwt_secret = ?, updated_at = datetime('now') WHERE tenant_id = ?",
+    [await hashPin(pinNovo), segredo, tenant],
+  );
+  return { ok: true, segredo };
 }
