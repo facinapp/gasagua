@@ -180,7 +180,7 @@ test("isolamento: ids de outra revenda no corpo e na URL são recusados", async 
 });
 
 test("público: acompanhar o pedido pede código E telefone e não devolve endereço nem nome", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const revenda = await criarRevenda(req, "Revenda Privada");
   const [produto] = await produtos(req, revenda.tenant);
   const qs = `?tenant=${revenda.tenant}`;
@@ -216,6 +216,13 @@ test("público: acompanhar o pedido pede código E telefone e não devolve ender
   // O endereço salvo pelo telefone não sai mais.
   const endereco = await req("GET", `/api/public/cliente-endereco${qs}&telefone=81988887777`);
   semVazamento(endereco.body, "cliente-endereco");
+
+  // Um pedido público com o telefone do cliente não troca o nome nem o endereço da ficha.
+  const golpe = await req("POST", `/api/public/pedidos${qs}`, pedido(produto, { nome: "Golpista", endereco: "Rua Falsa, 1" }));
+  assert.equal(golpe.status, 201, JSON.stringify(golpe.body));
+  const ficha = sqlite.prepare("SELECT name, endereco FROM clientes WHERE tenant_id = ? AND phone LIKE '%98888%'").get(revenda.tenant) as { name: string; endereco: string };
+  assert.equal(ficha.name, "Maria Sigilo");
+  assert.equal(ficha.endereco, "Rua do Segredo, 77");
 
   // Varrer PED-1..N com telefones chutados bloqueia o IP.
   let ultimo = 0;

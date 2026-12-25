@@ -120,7 +120,19 @@ export async function createPedido(tenant: string, input: CreatePedidoInput): Pr
   );
   const existing = clientes.find((c) => digitsOnly(c.phone) === phoneDigits);
   let clienteId: number;
-  if (existing) {
+  if (existing && (input.origem ?? "pedido_publico") === "pedido_publico") {
+    // Pedido público: quem digita o telefone de um cliente já cadastrado não
+    // troca o nome nem o endereço da ficha dele (só preenche o que está
+    // vazio). O endereço deste pedido fica no próprio pedido.
+    clienteId = existing.id;
+    await run(
+      `UPDATE clientes SET name = CASE WHEN name = '' THEN ? ELSE name END,
+       endereco = CASE WHEN endereco = '' THEN ? ELSE endereco END,
+       bairro = CASE WHEN bairro = '' THEN ? ELSE bairro END, updated_at = datetime('now')
+       WHERE tenant_id = ? AND id = ?`,
+      [nome, endereco, bairroNome, tenant, clienteId],
+    );
+  } else if (existing) {
     clienteId = existing.id;
     await run(
       `UPDATE clientes SET name = ?, endereco = CASE WHEN ? != '' THEN ? ELSE endereco END,
