@@ -471,11 +471,12 @@ test("público: pedido tem limite por IP e teto de unidades; revenda inexistente
   assert.equal(tudo.status, 400);
   assert.equal(estoque(), antes);
   let status: number[] = [];
-  for (let i = 0; i < 11; i++) {
+  // LIMITE_PUBLICO do núcleo: 30 por hora por IP em cada revenda.
+  for (let i = 0; i < 31; i++) {
     status.push((await req("POST", `/api/public/pedidos${qs}`, pedido(produto, { telefone: `(81) 97000-00${10 + i}` }), ip)).status);
   }
-  assert.deepEqual(status.slice(0, 10), Array(10).fill(201), String(status));
-  assert.equal(status[10], 429);
+  assert.deepEqual(status.slice(0, 30), Array(30).fill(201), String(status));
+  assert.equal(status[30], 429);
   // Outro IP segue pedindo: não há teto por loja que trave a revenda de fora.
   assert.equal((await req("POST", `/api/public/pedidos${qs}`, pedido(produto), { "cf-connecting-ip": "203.0.113.201" })).status, 201);
   // A vitrine não mostra estoque exato nem custo.
@@ -501,15 +502,15 @@ test("público: o pedido com o telefone de um cliente não devolve o nome da fic
   assert.equal(golpe.status, 201, JSON.stringify(golpe.body));
   const texto = JSON.stringify(golpe.body);
   for (const p of ["Maria Sigilo", "cliente", "tenant_id", "Rua do Segredo"]) assert.ok(!texto.includes(p), `vazou ${p}: ${texto}`);
-  // Consulta: 10 a cada 15 min por IP, contando acerto e erro.
+  // Consulta: LIMITE_CONSULTA do núcleo, 20 a cada 15 min por IP e revenda, contando acerto e erro.
   const ip = { "cf-connecting-ip": "203.0.113.91" };
   const codigo = primeiro.body.identifier as string;
   const r: number[] = [];
-  for (let i = 0; i < 11; i++) {
+  for (let i = 0; i < 21; i++) {
     r.push((await req("GET", `/api/public/pedidos/${codigo}${qs}&telefone=(81) 98888-7777`, undefined, ip)).status);
   }
-  assert.deepEqual(r.slice(0, 10), Array(10).fill(200), String(r));
-  assert.equal(r[10], 429);
+  assert.deepEqual(r.slice(0, 20), Array(20).fill(200), String(r));
+  assert.equal(r[20], 429);
 });
 
 test("google: e-mail que já tem conta com senha não entra nem é ligado pelo Google", async (t) => {
