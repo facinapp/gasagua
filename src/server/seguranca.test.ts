@@ -609,3 +609,31 @@ test("equipe: entregador só vê pedidos em andamento; sai da equipe e o token c
   assert.equal(motorista.status, 403);
   assert.equal(motorista.body.token, undefined);
 });
+
+/* ---------- Rodada 3 ---------- */
+
+function googleResponde(claims: Record<string, unknown>) {
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    aud: "cliente.apps.googleusercontent.com", iss: "accounts.google.com", email_verified: "true",
+    exp: String(Math.floor(Date.now() / 1000) + 600), ...claims,
+  }), { status: 200 })) as typeof fetch;
+}
+
+test("google: id plantado pelo código antigo não abre a conta da vítima com a conta Google do atacante", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const { req, sqlite } = setup({ GOOGLE_CLIENT_ID: "cliente.apps.googleusercontent.com" });
+  const vitima = await criarRevenda(req, "Gas da Vitima");
+  // O código antigo gravava o `sub` de um token sem assinatura em qualquer e-mail.
+  sqlite.prepare("UPDATE tenant_contas SET google_sub = 'sub-do-atacante' WHERE email = ?").run(vitima.email);
+  googleResponde({ email: "atacante@gmail.com", sub: "sub-do-atacante" });
+  const r = await req("POST", "/api/auth/google", { id_token: "token-ok" }, { "cf-connecting-ip": "198.51.100.230" });
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.token, undefined);
+  // A dona de verdade, com o mesmo e-mail da conta, entra (maiúsculas não importam).
+  sqlite.prepare("UPDATE tenant_contas SET google_sub = 'sub-da-dona' WHERE email = ?").run(vitima.email);
+  googleResponde({ email: vitima.email.toUpperCase(), sub: "sub-da-dona" });
+  const dona = await req("POST", "/api/auth/google", { id_token: "token-ok" }, { "cf-connecting-ip": "198.51.100.231" });
+  assert.equal(dona.status, 200, JSON.stringify(dona.body));
+  assert.equal(dona.body.tenant, vitima.tenant);
+});

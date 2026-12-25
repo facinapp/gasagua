@@ -212,10 +212,16 @@ authRoutes.post("/api/auth/google", async (c) => {
   if (!claims) return c.json({ error: "Não consegui confirmar sua conta Google — tente de novo." }, 401);
   // Só pelo google_sub. Ligar pelo e-mail entregava a pessoa à revenda de
   // quem cadastrou o e-mail dela antes (o cadastro não confirma e-mail).
-  const conta = await get<{ id: number; tenant_id: string; senha_hash: string; papel: string | null }>(
-    "SELECT id, tenant_id, senha_hash, papel FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
+  const conta = await get<{ id: number; tenant_id: string; senha_hash: string; papel: string | null; email: string }>(
+    "SELECT id, tenant_id, senha_hash, papel, email FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
   );
   if (conta) {
+    // O código antigo gravava o `sub` de um token sem assinatura em qualquer
+    // conta: um `google_sub` plantado não pode abrir a conta de outra
+    // pessoa. O e-mail conferido pelo Google tem de ser o da conta.
+    if (String(conta.email ?? "").trim().toLowerCase() !== String(claims.email ?? "").trim().toLowerCase()) {
+      return c.json({ error: "Esta conta Google não confere com o e-mail da conta. Entre com o e-mail e a senha." }, 409);
+    }
     const emitido = await tokenDaConta(conta);
     if (!emitido) return c.json({ error: "Esta conta não tem uma função válida no painel. Fale com o dono da revenda." }, 403);
     return c.json({ ok: true, token: emitido.token, tenant: conta.tenant_id, papel: emitido.papel, created: false });
