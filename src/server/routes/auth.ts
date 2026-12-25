@@ -14,7 +14,8 @@
  *     a quem cadastrou o e-mail dela antes. Primeira vez cria o tenant.
  *     Sem GOOGLE_CLIENT_ID, 503.
  *   - POST /api/auth/senha: o dono troca a senha de uma conta da revenda
- *     (ou cria a conta do dono, se ainda não existe). Gente nova da equipe
+ *     (ou cria a conta do dono, se ainda não existe). Senha de dono pede,
+ *     além do token, o PIN da empresa ou a senha atual. Gente nova da equipe
  *     só por /api/owner/pessoas, que confere as vagas do plano. Troca o
  *     segredo do tenant: todo token antigo cai, e a resposta traz um novo.
  *   - POST /api/auth/slug: troca o endereço do tenant uma vez só, antes do
@@ -32,7 +33,7 @@
 import { Hono } from "hono";
 import { get, run } from "../db.ts";
 import { tenantId, slugifyTenant, isValidTenantSlug, DEFAULT_TENANT } from "../lib/tenancy.ts";
-import { requireDono, papelEquipe, papelDono, tokenDaEquipe, girarSegredo } from "../lib/auth.ts";
+import { requireDono, papelEquipe, papelDono, tokenDaEquipe, girarSegredo, provaDoDono } from "../lib/auth.ts";
 import { signOwnerToken, hashPin, verifyPin, hashLegado, generateJwtSecret } from "../core/cripto.ts";
 import { verificarIdTokenGoogle } from "../core/google.ts";
 import {
@@ -254,17 +255,35 @@ authRoutes.post("/api/auth/google", async (c) => {
 authRoutes.post("/api/auth/senha", async (c) => {
   const owner = await requireDono(c as never);
   if (!owner) return c.json({ error: "Login necessário." }, 401);
-  const body = await c.req.json().catch(() => null) as { email?: string; senha?: string } | null;
+  const body = await c.req.json().catch(() => null) as {
+    email?: string; senha?: string; pin_atual?: string; senha_atual?: string;
+  } | null;
   const email = String(body?.email ?? "").trim().toLowerCase();
   const senha = String(body?.senha ?? "");
   if (!EMAIL_RE.test(email)) return c.json({ error: "Informe um e-mail válido." }, 400);
   if (senha.length < 6) return c.json({ error: "A senha precisa ter ao menos 6 caracteres." }, 400);
-  const conta = await get<{ tenant_id: string }>(
-    "SELECT tenant_id FROM tenant_contas WHERE email = ?",
+  const conta = await get<{ tenant_id: string; papel: string | null }>(
+    "SELECT tenant_id, papel FROM tenant_contas WHERE email = ?",
     [email],
   );
   if (conta && conta.tenant_id !== owner.tenant) {
     return c.json({ error: "Este e-mail já está em outra empresa." }, 409);
+  }
+  // Senha de dono (ou a primeira conta do dono): além do token, o PIN atual
+  // ou a senha atual. Só o token (roubado, ou de um aparelho esquecido
+  // aberto) trocava a senha e depois o PIN, e tirava o dono. A senha de
+  // atendente ou entregador o dono troca só com o token. Errar conta no
+  // limite do PIN.
+  if (!conta || papelDono(conta.papel)) {
+    const chave = `pin:${owner.tenant}`;
+    const espera = await tentar([[chave, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+    if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+    const prova = await provaDoDono(owner.tenant, {
+      pin: body?.pin_atual ? String(body.pin_atual) : undefined,
+      senha: body?.senha_atual ? String(body.senha_atual) : undefined,
+    });
+    if (prova === "nao_confere") return c.json({ error: "Informe o PIN da empresa ou a senha atual." }, 401);
+    await limparTentativas(chave);
   }
   const hash = await hashPin(senha);
   if (conta) {

@@ -25,6 +25,7 @@ export function AjustesView({
   const [slug, setSlug] = useState("");
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
+  const [senhaAtual, setSenhaAtual] = useState("");
   const [pinNovo, setPinNovo] = useState("");
   const [pinAtual, setPinAtual] = useState("");
   const [msg, setMsg] = useState("");
@@ -91,9 +92,13 @@ export function AjustesView({
     }
     try {
       // Trocar a senha derruba os tokens antigos: o servidor devolve um novo.
-      const res = await api<{ token?: string; tenant?: string }>("POST", "/api/auth/senha", { email, senha });
+      // Senha de dono: o servidor confere o campo como senha atual ou como PIN.
+      const res = await api<{ token?: string; tenant?: string }>("POST", "/api/auth/senha", {
+        email, senha, senha_atual: senhaAtual, pin_atual: senhaAtual,
+      });
       if (res.token) setToken(res.token, res.tenant || getTenant() || undefined);
       setSenha("");
+      setSenhaAtual("");
       setMsg("Senha da conta atualizada.");
     } catch (err) {
       setFalha(mensagemDeErro(err, "Não foi possível atualizar a senha."));
@@ -289,8 +294,9 @@ export function AjustesView({
           <button type="button" class="btn-secondary" onClick={trocarSlug}>Atualizar link</button>
 
           <h2 class="block-title">Senha da conta</h2>
-          <p class="item-meta">Troca a senha do e-mail desta empresa. A anterior deixa de valer.</p>
+          <p class="item-meta">Troca a senha do e-mail desta empresa. A anterior deixa de valer. Para a conta do dono, confirme com a senha atual ou com o PIN; para atendente ou entregador, não precisa.</p>
           <Field id="email-ajuste" label="E-mail" type="email" value={email} onInput={(e) => setEmail((e.target as HTMLInputElement).value)} />
+          <Field id="senha-atual-ajuste" label="Senha atual ou PIN" type="password" autoComplete="current-password" value={senhaAtual} onInput={(e) => setSenhaAtual((e.target as HTMLInputElement).value)} />
           <Field id="senha-ajuste" label="Senha nova" type="password" autoComplete="new-password" value={senha} onInput={(e) => setSenha((e.target as HTMLInputElement).value)} />
           <button type="button" class="btn-secondary" onClick={salvarSenha}>Salvar senha</button>
 

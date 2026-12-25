@@ -545,7 +545,7 @@ test("senha: trocar a senha derruba os tokens antigos; /api/auth/senha não cria
   const { req, sqlite } = setup();
   const revenda = await criarRevenda(req, "Revenda Troca");
   const velho = revenda.auth;
-  const troca = await req("POST", "/api/auth/senha", { email: revenda.email, senha: "nova-senha-1" }, velho);
+  const troca = await req("POST", "/api/auth/senha", { email: revenda.email, senha: "nova-senha-1", senha_atual: "senha123" }, velho);
   assert.equal(troca.status, 200, JSON.stringify(troca.body));
   assert.ok(troca.body.token);
   assert.equal((await req("GET", "/api/owner/resumo", undefined, velho)).status, 401, "o token antigo ainda vale");
@@ -553,7 +553,7 @@ test("senha: trocar a senha derruba os tokens antigos; /api/auth/senha não cria
   assert.equal((await req("GET", "/api/owner/resumo", undefined, novo)).status, 200);
   // Conta nova só por Pessoas (que confere as vagas do plano).
   for (let i = 0; i < 3; i++) {
-    const r = await req("POST", "/api/auth/senha", { email: `codono${i}@x.com`, senha: "senha123" }, novo);
+    const r = await req("POST", "/api/auth/senha", { email: `codono${i}@x.com`, senha: "senha123", senha_atual: "nova-senha-1" }, novo);
     assert.equal(r.status, 403);
   }
   assert.equal(linhas(sqlite, "tenant_contas", revenda.tenant), 1);
@@ -855,4 +855,23 @@ test("pedido com o telefone de outro cliente guarda o nome digitado para o paine
   const p = (painel.body.pedido ?? painel.body) as Record<string, unknown>;
   assert.equal(p.cliente_name, "Maria Sigilo");
   assert.equal(p.nome_pedido, "Fulano Golpe");
+});
+
+test("senha: só o token não troca a senha do dono (senão trocava a senha e depois o PIN)", async () => {
+  const { req, sqlite } = setup();
+  const revenda = await criarRevenda(req, "Revenda Token Roubado");
+  const roubado = revenda.auth;
+  assert.equal((await req("POST", "/api/auth/senha", { email: revenda.email, senha: "do-ladrao-1" }, roubado)).status, 401);
+  assert.equal((await req("POST", "/api/auth/senha", { email: revenda.email, senha: "do-ladrao-1", senha_atual: "chute123" }, roubado)).status, 401);
+  assert.equal((await req("POST", "/api/auth/senha", { email: revenda.email, senha: "do-ladrao-1", pin_atual: "123456" }, roubado)).status, 401);
+  // A senha do dono continua a mesma, e o PIN não sai sem prova.
+  assert.equal((await req("POST", "/api/auth/login", { email: revenda.email, senha: "senha123" })).status, 200);
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "777777" }, roubado)).status, 200, "criar o primeiro PIN segue com o token");
+  assert.equal((await req("POST", "/api/owner/pin", { pin: "888888", senha_atual: "do-ladrao-1" }, roubado)).status, 401);
+  // Com o PIN da empresa (fluxo "esqueci a senha" da tela de entrada), troca.
+  const pin = await req("POST", "/api/owner/login", { pin: "777777" }, { "x-facin-tenant": revenda.tenant, "cf-connecting-ip": "203.0.113.200" });
+  const pelaTela = await req("POST", "/api/auth/senha", { email: revenda.email, senha: "nova-senha-9", pin_atual: "777777" }, { authorization: `Bearer ${pin.body.token}`, "x-facin-tenant": revenda.tenant });
+  assert.equal(pelaTela.status, 200, JSON.stringify(pelaTela.body));
+  assert.equal((await req("POST", "/api/auth/login", { email: revenda.email, senha: "nova-senha-9" })).status, 200);
+  assert.equal(linhas(sqlite, "tenant_contas", revenda.tenant), 1);
 });

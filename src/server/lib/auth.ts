@@ -315,6 +315,29 @@ export async function girarSegredo(tenant: string): Promise<string> {
 }
 
 /**
+ * Além do token, quem troca PIN ou senha do dono prova que é o dono: o PIN
+ * da revenda ou a senha de uma conta de dono dela. `sem_como` quando a
+ * revenda não tem nem PIN nem conta de dono com senha (conta só do Google):
+ * aí não há o que pedir além do token.
+ */
+export async function provaDoDono(
+  tenant: string,
+  atual: { pin?: string; senha?: string },
+): Promise<"confere" | "nao_confere" | "sem_como"> {
+  const row = await getOwnerAuth(tenant);
+  const donos = (await query<{ senha_hash: string; papel: string | null }>(
+    "SELECT senha_hash, papel FROM tenant_contas WHERE tenant_id = ? AND senha_hash <> ''",
+    [tenant],
+  )).filter((conta) => papelDono(conta.papel));
+  if (!row?.pin_hash && donos.length === 0) return "sem_como";
+  if (row?.pin_hash && atual.pin && isValidPin(atual.pin) && await verifyPin(atual.pin, row.pin_hash)) return "confere";
+  if (atual.senha) {
+    for (const conta of donos) if (await verifyPin(atual.senha, conta.senha_hash)) return "confere";
+  }
+  return "nao_confere";
+}
+
+/**
  * Troca (ou cria) o PIN do dono. Já havendo PIN, pede o PIN atual OU a senha
  * de uma conta de dono da revenda: só o token (de um aparelho esquecido
  * aberto, ou roubado) não basta para trocar o PIN e tirar o dono. Quem chama
@@ -329,19 +352,8 @@ export async function trocarPin(
   if (!isValidPinNovo(pinNovo)) return { ok: false, status: 400, error: ERRO_PIN_NOVO };
   const row = await getOwnerAuth(tenant);
   if (!row) return { ok: false, status: 401, error: "Login necessário." };
-  if (row.pin_hash) {
-    let confere = false;
-    if (atual.pin && isValidPin(atual.pin)) confere = await verifyPin(atual.pin, row.pin_hash);
-    if (!confere && atual.senha) {
-      const donos = await query<{ senha_hash: string; papel: string | null }>(
-        "SELECT senha_hash, papel FROM tenant_contas WHERE tenant_id = ? AND senha_hash <> ''",
-        [tenant],
-      );
-      for (const conta of donos) {
-        if (papelDono(conta.papel) && await verifyPin(atual.senha, conta.senha_hash)) { confere = true; break; }
-      }
-    }
-    if (!confere) return { ok: false, status: 401, error: "Informe o PIN atual ou a senha da conta." };
+  if (row.pin_hash && (await provaDoDono(tenant, atual)) !== "confere") {
+    return { ok: false, status: 401, error: "Informe o PIN atual ou a senha da conta." };
   }
   const segredo = generateJwtSecret();
   await run(

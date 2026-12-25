@@ -189,12 +189,12 @@ test("owner-strict: PIN troca a senha da conta e o login novo entra", async () =
   assert.equal(loginPin.res.status, 200);
   const troca = await req("/api/auth/senha", {
     method: "POST",
-    body: JSON.stringify({ email: "nova@deposito.com", senha: "senha123" }),
+    body: JSON.stringify({ email: "nova@deposito.com", senha: "senha123", pin_atual: "246813" }),
   }, bearer(loginPin.body.token as string, "default"));
   assert.equal(troca.res.status, 200, JSON.stringify(troca.body));
   const login = await req("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify({ email: "nova@deposito.com", senha: "senha123" }),
+    body: JSON.stringify({ email: "nova@deposito.com", senha: "senha123", pin_atual: "246813" }),
   });
   assert.equal(login.res.status, 200, JSON.stringify(login.body));
   const resumo = await req("/api/owner/resumo", undefined, bearer(login.body.token as string, login.body.tenant as string));

@@ -103,7 +103,8 @@ export function LoginView({ onReady }: { onReady: () => void }) {
       const login = await api<{ token: string; tenant: string }>("POST", "/api/owner/login", { pin });
       setToken(login.token, login.tenant);
       // Trocar a senha derruba os tokens antigos: o servidor devolve um novo.
-      const res = await api<{ token?: string }>("POST", "/api/auth/senha", { email, senha });
+      // O servidor pede, além do token, o PIN da empresa como prova.
+      const res = await api<{ token?: string }>("POST", "/api/auth/senha", { email, senha, pin_atual: pin });
       entrarCom(res.token || login.token, login.tenant);
     } catch (err) {
       setToken(null);
