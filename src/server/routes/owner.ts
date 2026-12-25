@@ -11,11 +11,10 @@ import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import {
   requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin,
-  ownerHasPin, criarPinDaConta, verifyOwner, STATUS_DO_ENTREGADOR,
+  ownerHasPin, criarPinDaConta, verifyOwner, STATUS_DO_ENTREGADOR, RECORTE_ENTREGADOR,
 } from "../lib/auth.ts";
 import {
-  LIMITE_CONTA, LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa,
-  limparTentativas, mensagemBloqueio,
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
 import { getSettings, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
 import {
@@ -65,16 +64,14 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
 ownerRoutes.post("/api/owner/login", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
-  const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
-  const espera = await segundosBloqueado(chaves);
+  const chaveConta = `pin:${tenant}`;
+  // Conta a tentativa ANTES de conferir o PIN: uma rajada em paralelo não
+  // passa do limite (antes, 30 PINs ao mesmo tempo eram todos conferidos).
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
-  if (!result.ok) {
-    await registrarTentativa(chaves[0], LIMITE_CONTA);
-    await registrarTentativa(chaves[1], LIMITE_IP);
-    return c.json({ error: result.error }, 401);
-  }
-  await limparTentativas(chaves[0]);
+  if (!result.ok) return c.json({ error: result.error }, 401);
+  await limparTentativas(chaveConta);
   return c.json({ ok: true, token: result.token, tenant });
 });
 
@@ -150,7 +147,8 @@ ownerRoutes.post("/api/owner/caixa", async (c) => {
 });
 
 ownerRoutes.get("/api/owner/pedidos", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const quem = await guard(c);
+  if (!quem) return c.json({ error: "Login necessário." }, 401);
   await ensureSeeded();
   const tenant = tenantId(c);
   const status = c.req.query("status");
@@ -159,16 +157,32 @@ ownerRoutes.get("/api/owner/pedidos", async (c) => {
              FROM pedidos p LEFT JOIN clientes c ON c.id = p.cliente_id AND c.tenant_id = p.tenant_id
              WHERE p.tenant_id = ?`;
   const params: unknown[] = [tenant];
+  // O entregador só vê o que está para sair, em rota e o entregue hoje; o
+  // histórico com nome, telefone e endereço de todo cliente é do dono.
+  if (quem.papel === "entregador") sql += ` AND ${RECORTE_ENTREGADOR}`;
   if (status) { sql += " AND p.status = ?"; params.push(status); }
   if (data) { sql += " AND date(p.created_at) = ?"; params.push(data); }
   sql += " ORDER BY p.id DESC LIMIT 100";
   return c.json({ pedidos: await query(sql, params) });
 });
 
+/** O entregador alcança este pedido? (ver RECORTE_ENTREGADOR) */
+async function pedidoDoEntregador(tenant: string, id: number): Promise<boolean> {
+  const row = await get(
+    `SELECT p.id FROM pedidos p WHERE p.tenant_id = ? AND p.id = ? AND ${RECORTE_ENTREGADOR}`,
+    [tenant, id],
+  );
+  return !!row;
+}
+
 ownerRoutes.get("/api/owner/pedidos/:id", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const quem = await guard(c);
+  if (!quem) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
   const id = Number(c.req.param("id"));
+  if (quem.papel === "entregador" && !(await pedidoDoEntregador(tenant, id))) {
+    return c.json({ error: "Pedido não encontrado." }, 404);
+  }
   const pedido = await getPedido(tenant, id);
   if (!pedido) return c.json({ error: "Pedido não encontrado." }, 404);
   const itens = await listPedidoItens(tenant, id);
@@ -210,6 +224,9 @@ ownerRoutes.patch("/api/owner/pedidos/:id/status", async (c) => {
   const body = await c.req.json().catch(() => null) as {
     status?: string; forma_pagamento?: string; pagamento_confirmado?: boolean;
   } | null;
+  if (quem.papel === "entregador" && !(await pedidoDoEntregador(tenant, id))) {
+    return c.json({ error: "Pedido não encontrado." }, 404);
+  }
   const pedido = await getPedido(tenant, id) as { status: string; forma_pagamento: string } | null;
   if (!pedido) return c.json({ error: "Pedido não encontrado." }, 404);
   const next = String(body?.status ?? "");

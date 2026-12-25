@@ -9,10 +9,23 @@
 --    todas as revendas). Quem usava o Pix do Worker no tenant piloto
 --    continua com ele; as outras revendas cadastram o próprio Pix.
 --  - Troca de endereço registrada (só uma vez, antes de pagar).
---  - Tabela de tentativas para o limite de login, de cadastro e da
---    consulta pública de pedido.
+--  - Tabela de tentativas para o limite de login, de cadastro, do pedido
+--    público e da consulta pública de pedido.
+--  - Toda revenda com acesso (owner_auth) ganha linha em `tenants`. Uma
+--    revenda antiga do piloto sem essa linha ficava "livre" para a troca de
+--    endereço e para o cadastro de outra pessoa. O código novo já olha todas
+--    as tabelas, e esta linha deixa a vitrine dela respondendo (sem linha em
+--    `tenants`, as rotas públicas dão 404).
+--
+-- Antes, só leitura, para saber o que esperar:
+--   SELECT tenant_id FROM owner_auth WHERE tenant_id NOT IN (SELECT tenant_id FROM tenants);
+--   SELECT COUNT(*) FROM tenant_contas WHERE senha_hash = '';
+--
+-- Os ALTER TABLE falham com "duplicate column name" se rodarem duas vezes
+-- (inofensivo, mas por isso uma instrução por vez, nunca --file).
 ALTER TABLE configuracoes ADD COLUMN pix_chave TEXT NOT NULL DEFAULT '';
 ALTER TABLE configuracoes ADD COLUMN pix_nome TEXT NOT NULL DEFAULT '';
 ALTER TABLE configuracoes ADD COLUMN pix_cidade TEXT NOT NULL DEFAULT '';
 ALTER TABLE tenants ADD COLUMN slug_trocado_em TEXT NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS tentativas_login (chave TEXT PRIMARY KEY, tentativas INTEGER NOT NULL DEFAULT 0, janela_inicio INTEGER NOT NULL DEFAULT 0, bloqueado_ate INTEGER NOT NULL DEFAULT 0);
+INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT tenant_id, '', '' FROM owner_auth WHERE tenant_id NOT IN (SELECT tenant_id FROM tenants);

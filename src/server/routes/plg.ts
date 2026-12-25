@@ -153,3 +153,25 @@ plgRoutes.post("/api/owner/pessoas", async (c) => {
   );
   return c.json({ ok: true }, 201);
 });
+
+/**
+ * Tira alguém da equipe (atendente ou entregador). O token dessa pessoa cai
+ * na hora: ele é assinado com o id da conta (lib/auth.ts). A conta do dono
+ * não sai por aqui.
+ */
+plgRoutes.delete("/api/owner/pessoas/:id", async (c) => {
+  const owner = await requireOwner(c);
+  if (!owner) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const id = Number(c.req.param("id"));
+  const conta = await get<{ papel: string | null }>(
+    "SELECT papel FROM tenant_contas WHERE tenant_id = ? AND id = ?",
+    [tenant, id],
+  );
+  if (!conta) return c.json({ error: "Pessoa não encontrada." }, 404);
+  if (conta.papel !== "atendente" && conta.papel !== "entregador") {
+    return c.json({ error: "A conta do dono não sai por aqui. Fale com o suporte." }, 403);
+  }
+  await run("DELETE FROM tenant_contas WHERE tenant_id = ? AND id = ?", [tenant, id]);
+  return c.json({ ok: true });
+});

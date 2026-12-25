@@ -101,8 +101,9 @@ export async function getSettings(tenant: string): Promise<Settings> {
             pix_chave, pix_nome, pix_cidade
      FROM configuracoes WHERE tenant_id = ?`,
     [tenant],
-  )
-    .catch(() => null);
+  );
+  // Sem `.catch`: sem a migração 002 (colunas pix_*), falhar alto é melhor
+  // que devolver os padrões e sumir com WhatsApp e horários de toda revenda.
   const base = defaultSettings();
   if (!row) return { ...base, nome: fallbackNome };
   const parsed = parseHorarios(safeJson(row.horarios));

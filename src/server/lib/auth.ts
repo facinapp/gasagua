@@ -16,13 +16,15 @@
  *
  * Equipe (atendente e entregador): entra com e-mail e senha, mas NUNCA
  * recebe o token do dono. O token dela é assinado com um segredo derivado
- * do segredo do tenant e do papel (`segredoEquipe`), que a guarda do dono
- * não aceita. Ele só abre a lista de rotas do papel (`ROTAS_EQUIPE`): o
- * entregador vê os pedidos e marca saída e entrega; o atendente também
+ * do segredo do tenant, do papel, do id da conta e do hash da senha
+ * (`segredoEquipe`), que a guarda do dono não aceita. Por isso ele cai
+ * sozinho quando a pessoa sai da equipe, muda de papel ou troca a senha.
+ * Ele só abre a lista de rotas do papel (`ROTAS_EQUIPE`): o entregador vê
+ * os pedidos em andamento e marca saída e entrega; o atendente também
  * lança pedido e consulta produtos, bairros e clientes. Caixa, plano,
  * pessoas, configurações e troca de endereço ficam só com o dono.
  */
-import { get, run } from "../db.ts";
+import { get, query, run } from "../db.ts";
 import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, hashLegado, isValidPin, generateJwtSecret } from "../core/cripto.ts";
 import { tenantId, DEFAULT_TENANT } from "./tenancy.ts";
 
@@ -33,6 +35,8 @@ export interface OwnerClaims {
   tenant: string;
   papel: Papel;
   iss?: string;
+  /** Conta da equipe (tenant_contas.id). Só no token da equipe. */
+  contaId?: number;
 }
 
 export { isValidPin };
@@ -138,18 +142,38 @@ export async function verifyOwner(c: Ctx): Promise<OwnerClaims | null> {
 
 /* ---------- Equipe (atendente e entregador) ---------- */
 
-/** Segredo do token da equipe: derivado do segredo do tenant e do papel. */
-export function segredoEquipe(jwtSecret: string, papel: PapelEquipe): string {
-  return `${jwtSecret}:equipe:${papel}`;
+/** Conta da equipe que assina o token: id, papel e hash da senha. */
+export interface ContaEquipe {
+  id: number;
+  papel: PapelEquipe;
+  senha_hash: string;
 }
 
+/**
+ * Segredo do token da equipe: derivado do segredo do tenant, do papel, da
+ * conta e do hash da senha. Apagar a conta, mudar o papel ou trocar a senha
+ * invalida o token antigo sem precisar de lista de tokens.
+ */
+export function segredoEquipe(jwtSecret: string, conta: ContaEquipe): string {
+  return `${jwtSecret}:equipe:${conta.papel}:${conta.id}:${conta.senha_hash}`;
+}
+
+/** Papel da equipe. Qualquer outro valor (inclusive desconhecido) não é equipe. */
 export function papelEquipe(valor: unknown): PapelEquipe | null {
   return valor === "atendente" || valor === "entregador" ? valor : null;
 }
 
+/**
+ * Conta de dono: só `dono`, vazio ou NULL (contas antigas, de antes da
+ * coluna). Um papel desconhecido não vira dono: o login recusa.
+ */
+export function papelDono(valor: unknown): boolean {
+  return valor === null || valor === undefined || valor === "" || valor === "dono";
+}
+
 /** Token de 24h da equipe. Não abre nenhuma rota do dono fora de ROTAS_EQUIPE. */
-export async function tokenDaEquipe(tenant: string, jwtSecret: string, papel: PapelEquipe): Promise<string> {
-  return signOwnerToken(segredoEquipe(jwtSecret, papel), tenant, 24 * 60 * 60);
+export async function tokenDaEquipe(tenant: string, jwtSecret: string, conta: ContaEquipe): Promise<string> {
+  return signOwnerToken(segredoEquipe(jwtSecret, conta), tenant, 24 * 60 * 60);
 }
 
 const ROTAS_ENTREGADOR: Array<[string, RegExp]> = [
@@ -174,20 +198,38 @@ export const ROTAS_EQUIPE: Record<PapelEquipe, Array<[string, RegExp]>> = {
 /** Status que o entregador pode marcar: saiu para entrega e entregue. */
 export const STATUS_DO_ENTREGADOR = ["em_rota", "entregue"];
 
+/**
+ * Pedidos que o entregador enxerga: os em preparo e em rota, e os entregues
+ * hoje. O histórico (com nome, telefone e endereço de todo cliente que já
+ * pediu) fica com o dono e o atendente. Trecho de SQL sobre o alias `p`.
+ */
+export const RECORTE_ENTREGADOR =
+  "(p.status IN ('em_preparo', 'em_rota') OR (p.status = 'entregue' AND date(p.updated_at) = date('now')))";
+
 export function rotaDaEquipe(papel: PapelEquipe, method: string, path: string): boolean {
   return ROTAS_EQUIPE[papel].some(([m, re]) => m === method.toUpperCase() && re.test(path));
 }
 
-/** Token da equipe deste tenant, em qualquer rota. Só para a guarda decidir 401 ou 403. */
+/**
+ * Token da equipe deste tenant, em qualquer rota. Só para a guarda decidir
+ * 401 ou 403. Confere contra as contas da equipe que existem AGORA: conta
+ * apagada, papel trocado ou senha trocada não passam.
+ */
 export async function verifyEquipe(c: Ctx): Promise<OwnerClaims | null> {
   const tenant = tenantId(c);
   const token = bearerDe(c);
   if (!token) return null;
   const row = await getOwnerAuth(tenant);
   if (!row?.jwt_secret) return null;
-  for (const papel of ["atendente", "entregador"] as const) {
-    if (await verifyOwnerToken(token, segredoEquipe(row.jwt_secret, papel), tenant)) {
-      return { tenant, papel, iss: "equipe" };
+  const contas = await query<{ id: number; papel: string; senha_hash: string }>(
+    "SELECT id, papel, senha_hash FROM tenant_contas WHERE tenant_id = ? AND papel IN ('atendente', 'entregador') AND senha_hash <> ''",
+    [tenant],
+  ).catch(() => []);
+  for (const conta of contas) {
+    const papel = papelEquipe(conta.papel);
+    if (!papel) continue;
+    if (await verifyOwnerToken(token, segredoEquipe(row.jwt_secret, { id: conta.id, papel, senha_hash: conta.senha_hash }), tenant)) {
+      return { tenant, papel, iss: "equipe", contaId: conta.id };
     }
   }
   return null;
@@ -233,4 +275,14 @@ export async function criarPinDaConta(
   );
   if (!res.changes) return { ok: false, status: 409, error: "PIN já criado para esta revenda." };
   return { ok: true };
+}
+
+/**
+ * Troca o segredo que assina os tokens do tenant (depois de trocar senha).
+ * Todo token antigo, do dono e da equipe, deixa de valer. Devolve o novo.
+ */
+export async function girarSegredo(tenant: string): Promise<string> {
+  const novo = generateJwtSecret();
+  await run("UPDATE owner_auth SET jwt_secret = ?, updated_at = datetime('now') WHERE tenant_id = ?", [novo, tenant]);
+  return novo;
 }
