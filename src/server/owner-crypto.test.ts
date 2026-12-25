@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   isValidPin, hashPin, verifyPin, signOwnerToken, verifyOwnerToken,
-} from "./lib/owner-crypto.ts";
+} from "./core/cripto.ts";
 
 test("owner-crypto: PIN válido 4–8 dígitos", () => {
   assert.equal(isValidPin("1234"), true);

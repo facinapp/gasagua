@@ -54,6 +54,9 @@ export function PedidoDetail({
               <div>
                 <p class="item-title">{pedido.cliente_name || "Cliente"}</p>
                 <p class="item-meta">{pedido.cliente_phone}</p>
+                {pedido.nome_pedido && pedido.nome_pedido !== pedido.cliente_name ? (
+                  <p class="item-meta">Pediu como “{pedido.nome_pedido}”, diferente da ficha deste telefone. Confirme antes de sair.</p>
+                ) : null}
               </div>
               <span class={statusClass(pedido.status)}>{statusLabel(pedido.status)}</span>
             </div>

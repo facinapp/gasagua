@@ -129,6 +129,8 @@ export interface Pedido {
   created_at?: string;
   cliente_name?: string;
   cliente_phone?: string;
+  /** Nome digitado no pedido (pode diferir da ficha do telefone). */
+  nome_pedido?: string;
 }
 
 export interface PedidoItem {
@@ -180,6 +182,10 @@ export interface Settings {
   retorno_dias: number;
   estoque_alerta_padrao: number;
   horarios: Record<string, { aberto: boolean; inicio: string; fim: string }>;
+  /** Pix da própria revenda (CPF/CNPJ, celular +55, e-mail ou chave aleatória). */
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
 }
 
 export interface CaixaMovimento {

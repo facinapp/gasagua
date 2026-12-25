@@ -1,10 +1,11 @@
 /**
- * Configurações — expediente, WhatsApp, endereço, retorno.
+ * Configurações — expediente, WhatsApp, endereço, retorno e o Pix da
+ * própria revenda. Só o dono.
  */
 import { Hono } from "hono";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
-import { getSettings, saveSettings, parseHorarios, defaultSettings } from "../lib/settings.ts";
+import { getSettings, saveSettings, parseHorarios, defaultSettings, chavePixValida } from "../lib/settings.ts";
 
 export const settingsRoutes = new Hono();
 
@@ -31,6 +32,14 @@ settingsRoutes.put("/api/settings", async (c) => {
   if (!Number.isInteger(retorno) || retorno < 1 || retorno > 365) {
     return c.json({ error: "Dias de retorno inválidos." }, 400);
   }
+  let pixChave = current.pix_chave;
+  // Pix da própria revenda: CPF/CNPJ, celular +55, e-mail ou chave aleatória.
+  if (body.pix_chave !== undefined) {
+    pixChave = String(body.pix_chave ?? "").trim();
+    if (!chavePixValida(pixChave)) {
+      return c.json({ error: "Chave Pix inválida. Use CPF ou CNPJ (só números), celular com +55, e-mail ou a chave aleatória." }, 400);
+    }
+  }
   const next = {
     ...defaultSettings(),
     ...current,
@@ -42,6 +51,9 @@ settingsRoutes.put("/api/settings", async (c) => {
     estoque_alerta_padrao: body.estoque_alerta_padrao !== undefined
       ? Number(body.estoque_alerta_padrao)
       : current.estoque_alerta_padrao,
+    pix_chave: pixChave,
+    pix_nome: typeof body.pix_nome === "string" ? body.pix_nome.trim().slice(0, 25) : current.pix_nome,
+    pix_cidade: typeof body.pix_cidade === "string" ? body.pix_cidade.trim().slice(0, 15) : current.pix_cidade,
   };
   await saveSettings(tenant, next);
   return c.json(next);

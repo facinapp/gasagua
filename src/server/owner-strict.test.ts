@@ -1,6 +1,7 @@
 /**
- * Passe de produção: com o Access configurado, a rota do dono aceita o
- * token da conta ou do PIN (sem header do Access). Sem credencial, 401.
+ * Passe de produção: a rota do dono aceita o token da conta ou do PIN.
+ * As variáveis do Access que sobrarem no Worker não abrem nada (o Access
+ * saiu). Sem credencial, 401.
  * Token de outro tenant não passa. O nome da empresa vem de tenants.nome
  * quando configuracoes.nome está vazio, e o salvamento grava configuracoes.
  */
@@ -18,7 +19,7 @@ const ACCESS_ENV = {
 function setup(envExtra: Record<string, unknown> = {}) {
   const { db } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never, ...envExtra };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: "suporte-teste", ...envExtra };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
     const res = await app.request(path, {
       ...init,
@@ -117,12 +118,12 @@ test("owner-strict: sessão por PIN → 200 com Access configurado", async () =>
   const { req } = setup(ACCESS_ENV);
   const setupPin = await req("/api/owner/setup", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
-  });
+    body: JSON.stringify({ pin: "432198" }),
+  }, { "x-facin-suporte": "suporte-teste" });
   assert.equal(setupPin.res.status, 200, JSON.stringify(setupPin.body));
   const login = await req("/api/owner/login", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
+    body: JSON.stringify({ pin: "432198" }),
   });
   assert.equal(login.res.status, 200, JSON.stringify(login.body));
   const token = login.body.token as string;
@@ -131,7 +132,8 @@ test("owner-strict: sessão por PIN → 200 com Access configurado", async () =>
   const me = await req("/api/owner/me", undefined, bearer(token, "default"));
   assert.equal(me.res.status, 200);
   assert.equal(me.body.tenant, "default");
-  assert.equal(me.body.iss, "pin");
+  assert.equal(me.body.iss, "facin");
+  assert.equal(me.body.papel, "dono");
 });
 
 test("owner-strict: nome vazio em configurações usa tenants.nome e salva no campo certo", async () => {
@@ -177,22 +179,22 @@ test("owner-strict: PIN troca a senha da conta e o login novo entra", async () =
   const { req } = setup(ACCESS_ENV);
   const pin = await req("/api/owner/setup", {
     method: "POST",
-    body: JSON.stringify({ pin: "2468" }),
-  });
+    body: JSON.stringify({ pin: "246813" }),
+  }, { "x-facin-suporte": "suporte-teste" });
   assert.equal(pin.res.status, 200);
   const loginPin = await req("/api/owner/login", {
     method: "POST",
-    body: JSON.stringify({ pin: "2468" }),
+    body: JSON.stringify({ pin: "246813" }),
   });
   assert.equal(loginPin.res.status, 200);
   const troca = await req("/api/auth/senha", {
     method: "POST",
-    body: JSON.stringify({ email: "nova@deposito.com", senha: "senha123" }),
+    body: JSON.stringify({ email: "nova@deposito.com", senha: "senha123", pin_atual: "246813" }),
   }, bearer(loginPin.body.token as string, "default"));
   assert.equal(troca.res.status, 200, JSON.stringify(troca.body));
   const login = await req("/api/auth/login", {
     method: "POST",
-    body: JSON.stringify({ email: "nova@deposito.com", senha: "senha123" }),
+    body: JSON.stringify({ email: "nova@deposito.com", senha: "senha123", pin_atual: "246813" }),
   });
   assert.equal(login.res.status, 200, JSON.stringify(login.body));
   const resumo = await req("/api/owner/resumo", undefined, bearer(login.body.token as string, login.body.tenant as string));

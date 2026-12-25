@@ -25,15 +25,21 @@ export function AjustesView({
   const [slug, setSlug] = useState("");
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
+  const [senhaAtual, setSenhaAtual] = useState("");
+  const [pinNovo, setPinNovo] = useState("");
+  const [pinAtual, setPinAtual] = useState("");
   const [msg, setMsg] = useState("");
   const [falha, setFalha] = useState("");
   const [pix, setPix] = useState(false);
   const plano = useLoad(() => api<PlanoPainel>("GET", "/api/owner/plano"), onAuth);
-  const [extras, setExtras] = useState("0");
   const [pessoaNome, setPessoaNome] = useState("");
   const [pessoaEmail, setPessoaEmail] = useState("");
   const [pessoaSenha, setPessoaSenha] = useState("");
   const [pessoaPapel, setPessoaPapel] = useState("entregador");
+  const pessoas = useLoad(
+    () => api<{ pessoas: Array<{ id: number; nome: string; email: string; papel: string }> }>("GET", "/api/owner/pessoas"),
+    onAuth,
+  );
 
   useEffect(() => {
     if (data) {
@@ -41,10 +47,6 @@ export function AjustesView({
       if (data.nome) onShopName(data.nome);
     }
   }, [data]);
-
-  useEffect(() => {
-    if (plano.data) setExtras(String(plano.data.usuarios.extras));
-  }, [plano.data?.usuarios.extras]);
 
   useEffect(() => {
     api<{ configurado: boolean }>("GET", "/api/owner/pix")
@@ -60,6 +62,7 @@ export function AjustesView({
       const next = await api<Settings>("PUT", "/api/settings", settings);
       setSettings(next);
       if (next.nome) onShopName(next.nome);
+      setPix(!!next.pix_chave);
       setMsg("Ajustes salvos.");
     } catch (err) {
       setFalha(mensagemDeErro(err, "Não foi possível salvar."));
@@ -70,8 +73,9 @@ export function AjustesView({
     setFalha("");
     setMsg("");
     try {
-      const res = await api<{ tenant: string }>("POST", "/api/auth/slug", { slug });
-      const token = getToken();
+      // O token antigo é do endereço antigo: o servidor devolve um novo.
+      const res = await api<{ tenant: string; token?: string }>("POST", "/api/auth/slug", { slug });
+      const token = res.token || getToken();
       if (token) setToken(token, res.tenant);
       setMsg(`Página atualizada: /p/${res.tenant}`);
     } catch (err) {
@@ -87,25 +91,39 @@ export function AjustesView({
       return;
     }
     try {
-      await api("POST", "/api/auth/senha", { email, senha });
+      // Trocar a senha derruba os tokens antigos: o servidor devolve um novo.
+      // Senha de dono: o servidor confere o campo como senha atual ou como PIN.
+      const res = await api<{ token?: string; tenant?: string }>("POST", "/api/auth/senha", {
+        email, senha, senha_atual: senhaAtual, pin_atual: senhaAtual,
+      });
+      if (res.token) setToken(res.token, res.tenant || getTenant() || undefined);
       setSenha("");
+      setSenhaAtual("");
       setMsg("Senha da conta atualizada.");
     } catch (err) {
       setFalha(mensagemDeErro(err, "Não foi possível atualizar a senha."));
     }
   }
 
-  async function marcarPlano(codigo: "gratis" | "pago") {
+  async function salvarPin() {
     setFalha("");
     setMsg("");
+    if (!/^\d{6,8}$/.test(pinNovo)) {
+      setFalha("O PIN novo tem de 6 a 8 dígitos.");
+      return;
+    }
     try {
-      await api("POST", "/api/owner/plano", { plano: codigo, usuarios_extras: Number(extras) || 0 });
-      setMsg(codigo === "pago"
-        ? "Plano pago registrado. Nada foi cobrado."
-        : "Voltou para o plano grátis. Nada foi cobrado.");
-      plano.reload();
+      // Já havendo PIN, o servidor confere o campo como PIN atual ou como senha da conta.
+      const res = await api<{ token?: string; tenant?: string }>("POST", "/api/owner/pin", {
+        pin: pinNovo, pin_atual: pinAtual, senha_atual: pinAtual,
+      });
+      // Trocar o PIN derruba os tokens antigos: o servidor devolve um novo.
+      if (res.token) setToken(res.token, res.tenant || getTenant() || undefined);
+      setPinNovo("");
+      setPinAtual("");
+      setMsg("PIN da empresa atualizado.");
     } catch (err) {
-      setFalha(mensagemDeErro(err, "Não foi possível registrar o plano."));
+      setFalha(mensagemDeErro(err, "Não foi possível trocar o PIN."));
     }
   }
 
@@ -124,8 +142,23 @@ export function AjustesView({
       setPessoaSenha("");
       setMsg("Pessoa adicionada ao painel.");
       plano.reload();
+      pessoas.reload();
     } catch (err) {
       setFalha(mensagemDeErro(err, "Não foi possível adicionar a pessoa."));
+    }
+  }
+
+  async function removerPessoa(id: number, nome: string) {
+    setFalha("");
+    setMsg("");
+    if (!confirm(`Tirar ${nome} do painel? O acesso dela para na hora.`)) return;
+    try {
+      await api("DELETE", `/api/owner/pessoas/${id}`);
+      setMsg("Pessoa removida do painel.");
+      plano.reload();
+      pessoas.reload();
+    } catch (err) {
+      setFalha(mensagemDeErro(err, "Não foi possível remover a pessoa."));
     }
   }
 
@@ -187,6 +220,27 @@ export function AjustesView({
               </Card>
             );
           })}
+          <h2 class="block-title">Pix da revenda</h2>
+          <p class="item-meta">O código Pix do pedido usa esta chave. Sem chave, o pedido não mostra Pix.</p>
+          <Field
+            id="pix-chave"
+            label="Chave Pix"
+            value={settings.pix_chave}
+            onInput={(e) => setSettings({ ...settings, pix_chave: (e.target as HTMLInputElement).value })}
+          />
+          <p class="item-meta">CPF ou CNPJ só com números, celular com +55, e-mail ou a chave aleatória.</p>
+          <Field
+            id="pix-nome"
+            label="Nome de quem recebe"
+            value={settings.pix_nome}
+            onInput={(e) => setSettings({ ...settings, pix_nome: (e.target as HTMLInputElement).value })}
+          />
+          <Field
+            id="pix-cidade"
+            label="Cidade de quem recebe"
+            value={settings.pix_cidade}
+            onInput={(e) => setSettings({ ...settings, pix_cidade: (e.target as HTMLInputElement).value })}
+          />
           <button type="button" class="btn-primary" onClick={salvar}>Salvar ajustes</button>
 
           {pix ? (
@@ -208,16 +262,18 @@ export function AjustesView({
                 Pessoas no painel: <span class="font-mono">{plano.data.usuarios.usados}</span> de {plano.data.usuarios.limite}
               </p>
               <AssinarThelinkpays estado={tlp} />
-              {!tlp?.ligado && (<>
-              <Field id="extras" label="Pessoas extras liberadas na mão" inputMode="numeric" value={extras} onInput={(e) => setExtras((e.target as HTMLInputElement).value)} />
-              <div class="btn-row" style={{ marginTop: 12 }}>
-                <button type="button" class="btn-primary" onClick={() => marcarPlano("pago")}>Registrar plano pago</button>
-                <button type="button" class="btn-secondary" onClick={() => marcarPlano("gratis")}>Voltar ao grátis</button>
-              </div>
-              </>)}
+              {!tlp?.ligado && (
+                <p class="item-meta">Para ativar o plano pago ou liberar pessoas extras, fale com o suporte do facin.</p>
+              )}
             </Card>
           ) : null}
           <h2 class="block-title">Pessoa do painel</h2>
+          {(pessoas.data?.pessoas ?? []).filter((p) => p.papel === "atendente" || p.papel === "entregador").map((p) => (
+            <div key={p.id} class="item" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <p class="item-meta">{p.nome || p.email} · {p.papel}</p>
+              <button type="button" class="btn-secondary" onClick={() => removerPessoa(p.id, p.nome || p.email)}>Remover</button>
+            </div>
+          ))}
           <p class="item-meta">Atendente ou entregador entra com o e-mail e a senha desta revenda. O grátis tem 1 pessoa. O pago inclui 3.</p>
           <Field id="pessoa-nome" label="Nome" value={pessoaNome} onInput={(e) => setPessoaNome((e.target as HTMLInputElement).value)} />
           <Field id="pessoa-email" label="E-mail" type="email" value={pessoaEmail} onInput={(e) => setPessoaEmail((e.target as HTMLInputElement).value)} />
@@ -233,14 +289,22 @@ export function AjustesView({
 
           <h2 class="block-title">Página pública</h2>
           <p class="item-meta">Link de hoje: /p/{getTenant() || "sua-empresa"}</p>
+          <p class="item-meta">O link troca uma vez só, antes do plano pago. Depois, fale com o suporte.</p>
           <Field id="slug" label="Novo link" value={slug} onInput={(e) => setSlug((e.target as HTMLInputElement).value)} />
           <button type="button" class="btn-secondary" onClick={trocarSlug}>Atualizar link</button>
 
           <h2 class="block-title">Senha da conta</h2>
-          <p class="item-meta">Troca a senha do e-mail desta empresa. A anterior deixa de valer.</p>
+          <p class="item-meta">Troca a senha do e-mail desta empresa. A anterior deixa de valer. Para a conta do dono, confirme com a senha atual ou com o PIN; para atendente ou entregador, não precisa.</p>
           <Field id="email-ajuste" label="E-mail" type="email" value={email} onInput={(e) => setEmail((e.target as HTMLInputElement).value)} />
+          <Field id="senha-atual-ajuste" label="Senha atual ou PIN" type="password" autoComplete="current-password" value={senhaAtual} onInput={(e) => setSenhaAtual((e.target as HTMLInputElement).value)} />
           <Field id="senha-ajuste" label="Senha nova" type="password" autoComplete="new-password" value={senha} onInput={(e) => setSenha((e.target as HTMLInputElement).value)} />
           <button type="button" class="btn-secondary" onClick={salvarSenha}>Salvar senha</button>
+
+          <h2 class="block-title">PIN da empresa</h2>
+          <p class="item-meta">PIN novo de 6 a 8 dígitos. Se já existe um PIN, confirme com o PIN atual ou com a senha da conta. Quem estava logado com o PIN antigo sai.</p>
+          <Field id="pin-atual" label="PIN atual ou senha da conta" type="password" autoComplete="current-password" value={pinAtual} onInput={(e) => setPinAtual((e.target as HTMLInputElement).value)} />
+          <Field id="pin-novo" label="PIN novo" type="password" inputMode="numeric" autoComplete="new-password" value={pinNovo} onInput={(e) => setPinNovo((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 8))} />
+          <button type="button" class="btn-secondary" onClick={salvarPin}>Salvar PIN</button>
 
           <button type="button" class="btn-text" onClick={onSair}>Sair</button>
         </>

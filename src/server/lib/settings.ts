@@ -23,6 +23,10 @@ export interface Settings {
   /** Dias sem pedido para entrar na lista "Hora de voltar" (padrão 30). */
   retorno_dias: number;
   estoque_alerta_padrao: number;
+  /** Pix da própria revenda. Sem chave, o pedido não mostra Pix. */
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
 }
 
 export const DIAS_SEMANA = [
@@ -47,6 +51,9 @@ export function defaultSettings(): Settings {
     horarios: defaultHorarios(),
     retorno_dias: 30,
     estoque_alerta_padrao: 5,
+    pix_chave: "",
+    pix_nome: "",
+    pix_cidade: "",
   };
 }
 
@@ -88,8 +95,15 @@ export async function getSettings(tenant: string): Promise<Settings> {
   const row = await get<{
     nome: string; whatsapp: string; endereco: string;
     horarios: string; retorno_dias: number; estoque_alerta_padrao: number;
-  }>("SELECT nome, whatsapp, endereco, horarios, retorno_dias, estoque_alerta_padrao FROM configuracoes WHERE tenant_id = ?", [tenant])
-    .catch(() => null);
+    pix_chave: string; pix_nome: string; pix_cidade: string;
+  }>(
+    `SELECT nome, whatsapp, endereco, horarios, retorno_dias, estoque_alerta_padrao,
+            pix_chave, pix_nome, pix_cidade
+     FROM configuracoes WHERE tenant_id = ?`,
+    [tenant],
+  );
+  // Sem `.catch`: sem a migração 002 (colunas pix_*), falhar alto é melhor
+  // que devolver os padrões e sumir com WhatsApp e horários de toda revenda.
   const base = defaultSettings();
   if (!row) return { ...base, nome: fallbackNome };
   const parsed = parseHorarios(safeJson(row.horarios));
@@ -101,19 +115,26 @@ export async function getSettings(tenant: string): Promise<Settings> {
     horarios: parsed ?? base.horarios,
     retorno_dias: Number.isFinite(row.retorno_dias) && row.retorno_dias > 0 ? row.retorno_dias : base.retorno_dias,
     estoque_alerta_padrao: Number.isFinite(row.estoque_alerta_padrao) ? row.estoque_alerta_padrao : base.estoque_alerta_padrao,
+    pix_chave: row.pix_chave ?? "",
+    pix_nome: row.pix_nome ?? "",
+    pix_cidade: row.pix_cidade ?? "",
   };
 }
 
 export async function saveSettings(tenant: string, settings: Settings): Promise<void> {
   await run(
-    `INSERT INTO configuracoes (tenant_id, nome, whatsapp, endereco, horarios, retorno_dias, estoque_alerta_padrao, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    `INSERT INTO configuracoes (tenant_id, nome, whatsapp, endereco, horarios, retorno_dias, estoque_alerta_padrao,
+       pix_chave, pix_nome, pix_cidade, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
      ON CONFLICT(tenant_id) DO UPDATE SET
        nome = excluded.nome, whatsapp = excluded.whatsapp, endereco = excluded.endereco,
        horarios = excluded.horarios, retorno_dias = excluded.retorno_dias,
-       estoque_alerta_padrao = excluded.estoque_alerta_padrao, updated_at = datetime('now')`,
+       estoque_alerta_padrao = excluded.estoque_alerta_padrao,
+       pix_chave = excluded.pix_chave, pix_nome = excluded.pix_nome, pix_cidade = excluded.pix_cidade,
+       updated_at = datetime('now')`,
     [tenant, settings.nome, settings.whatsapp, settings.endereco,
-     JSON.stringify(settings.horarios), settings.retorno_dias, settings.estoque_alerta_padrao],
+     JSON.stringify(settings.horarios), settings.retorno_dias, settings.estoque_alerta_padrao,
+     settings.pix_chave, settings.pix_nome, settings.pix_cidade],
   );
 }
 
@@ -127,3 +148,53 @@ export function horarioDoDia(settings: Settings, dateISO: string): DiaHorario | 
   if (!dia || !dia.aberto) return null;
   return dia;
 }
+
+const NOME_PILOTO = "Gás e Água Piloto";
+
+/**
+ * Nome da revenda nas mensagens e no painel: o das configurações (ou o do
+ * cadastro, que `getSettings` já usa). FACIN_SHOP_NAME do Worker e o nome do
+ * piloto só valem para o tenant piloto (`default`): numa revenda cadastrada,
+ * o cliente veria o nome de outra.
+ */
+export function nomeDaLoja(settings: Settings, tenant: string, env: Record<string, unknown> | undefined): string {
+  if (settings.nome.trim()) return settings.nome.trim();
+  if (tenant !== "default") return "Sua revenda";
+  const fromEnv = env?.FACIN_SHOP_NAME;
+  return typeof fromEnv === "string" && fromEnv.trim() ? fromEnv.trim() : NOME_PILOTO;
+}
+
+/** WhatsApp da revenda: o das configurações; FACIN_WHATSAPP só no piloto. */
+export function whatsappDaLoja(settings: Settings, tenant: string, env: Record<string, unknown> | undefined): string {
+  if (settings.whatsapp.trim()) return settings.whatsapp.trim();
+  if (tenant !== "default") return "";
+  const fromEnv = env?.FACIN_WHATSAPP;
+  return typeof fromEnv === "string" ? fromEnv.trim() : "";
+}
+
+/**
+ * Pix da revenda: o das configurações. As variáveis FACIN_PIX_* do Worker
+ * só valem para o tenant piloto (`default`), nunca para uma revenda
+ * cadastrada: o cliente dela pagaria o gás no Pix de outra pessoa.
+ */
+export function pixDaLoja(
+  settings: Settings, tenant: string, env: Record<string, unknown> | undefined, nomeLoja: string,
+): { chave: string; nome: string; cidade: string } | null {
+  if (settings.pix_chave.trim()) {
+    return {
+      chave: settings.pix_chave.trim(),
+      nome: settings.pix_nome.trim() || nomeLoja,
+      cidade: settings.pix_cidade.trim() || "BRASIL",
+    };
+  }
+  if (tenant === "default" && typeof env?.FACIN_PIX_CHAVE === "string" && env.FACIN_PIX_CHAVE.trim()) {
+    return {
+      chave: env.FACIN_PIX_CHAVE.trim(),
+      nome: (typeof env.FACIN_PIX_NOME === "string" && env.FACIN_PIX_NOME.trim()) || nomeLoja,
+      cidade: (typeof env.FACIN_PIX_CIDADE === "string" && env.FACIN_PIX_CIDADE.trim()) || "BRASIL",
+    };
+  }
+  return null;
+}
+
+export { chavePixValida } from "../core/pix.ts";

@@ -28,8 +28,11 @@ export function resolveTenantId(c: {
     if (typeof fromContext === "string" && TENANT_RE.test(fromContext)) return fromContext;
   } catch { /* contexto sem tenant — segue */ }
   try {
+    // Link digitado com maiúscula ou espaço (`?tenant=Gas-Do-Ze`) é o mesmo
+    // endereço: antes caía no piloto `default`.
     const fromQuery = c.req?.query?.("tenant");
-    if (typeof fromQuery === "string" && TENANT_RE.test(fromQuery)) return fromQuery;
+    const normalizado = typeof fromQuery === "string" ? fromQuery.trim().toLowerCase() : "";
+    if (normalizado && TENANT_RE.test(normalizado)) return normalizado;
   } catch { /* sem query — segue */ }
   const fromHeader = c.req?.header?.("x-facin-tenant");
   if (typeof fromHeader === "string" && TENANT_RE.test(fromHeader)) return fromHeader;
@@ -63,4 +66,11 @@ export function slugifyTenant(nome: string): string {
 
 export function isValidTenantSlug(slug: string): boolean {
   return TENANT_RE.test(slug ?? "") && slug !== "default";
+}
+
+/** `?tenant=` veio e não é um endereço válido (nem depois de normalizar)? */
+export function tenantDaQueryInvalido(c: { req?: { query?: (name: string) => string | undefined | null } }): boolean {
+  const q = c.req?.query?.("tenant");
+  if (typeof q !== "string" || q === "") return false;
+  return !TENANT_RE.test(q.trim().toLowerCase());
 }

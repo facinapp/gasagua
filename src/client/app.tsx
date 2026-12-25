@@ -1,7 +1,12 @@
-/** Casca do painel: entrada e o menu com todos os módulos. */
+/**
+ * Casca do painel: entrada e o menu com todos os módulos.
+ *
+ * Atendente e entregador entram com o token da equipe: o servidor só abre
+ * para eles os pedidos (lib/auth.ts), então a casca mostra só os pedidos.
+ */
 import { useEffect, useState } from "preact/hooks";
 import { api, getToken, setToken } from "./api";
-import type { Modulo } from "./modules";
+import { MODULOS_EQUIPE, type Modulo } from "./modules";
 import { AjustesView } from "./components/ajustes-view";
 import { BairrosView } from "./components/bairros-view";
 import { CaixaView } from "./components/caixa-view";
@@ -22,13 +27,22 @@ export function App() {
   const [fase, setFase] = useState<"boot" | "login" | "ok">("boot");
   const [modulo, setModulo] = useState<Modulo>("hoje");
   const [nome, setNome] = useState("");
+  const [papel, setPapel] = useState("dono");
+
+  function carregarPapel() {
+    return api<{ papel?: string }>("GET", "/api/owner/me").then((me) => {
+      const p = me.papel || "dono";
+      setPapel(p);
+      if (p !== "dono") setModulo("pedidos");
+    });
+  }
 
   useEffect(() => {
     if (!getToken()) {
       setFase("login");
       return;
     }
-    api("GET", "/api/owner/me")
+    carregarPapel()
       .then(() => setFase("ok"))
       .catch(() => {
         setToken(null);
@@ -41,6 +55,7 @@ export function App() {
     setNome("");
     setFase("login");
     setModulo("hoje");
+    setPapel("dono");
   }
 
   if (fase === "boot") {
@@ -53,7 +68,34 @@ export function App() {
   }
 
   if (fase === "login") {
-    return <LoginView onReady={() => setFase("ok")} />;
+    return (
+      <LoginView
+        onReady={() => {
+          carregarPapel()
+            .then(() => setFase("ok"))
+            .catch(() => {
+              setToken(null);
+              setFase("login");
+            });
+        }}
+      />
+    );
+  }
+
+  if (papel !== "dono") {
+    return (
+      <div class="app-frame">
+        <div class="shell shell-app">
+          <header class="app-brand">
+            <p class="brand-mark">facin</p>
+            <p class="shop-name">{papel === "entregador" ? "Entregador" : "Atendente"}</p>
+          </header>
+          <PedidosView onAuth={sair} podeLancar={papel !== "entregador"} />
+          <button type="button" class="btn-text" onClick={sair}>Sair</button>
+        </div>
+        <ModuleNav atual="pedidos" onIr={setModulo} modulos={MODULOS_EQUIPE} />
+      </div>
+    );
   }
 
   return (

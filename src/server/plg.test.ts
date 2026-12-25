@@ -5,7 +5,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
-import { run } from "./db.ts";
+import { get, run } from "./db.ts";
+
+/** Id do pedido criado na vitrine (a resposta pública não traz o id). */
+async function idDe(criado: { body: Record<string, any> }): Promise<number> {
+  return (await get<{ id: number }>("SELECT id FROM pedidos WHERE identifier = ?", [criado.body.identifier]))!.id;
+}
 import {
   contarEntrega, decidirBloqueio, mesEmSaoPaulo, painelPlano, PLG, MARCA_PUBLICA,
 } from "./lib/plg.ts";
@@ -13,7 +18,7 @@ import {
 function setup(envExtra: Record<string, unknown> = {}) {
   const { db } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never, ...envExtra };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: "suporte-teste", ...envExtra };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
     const res = await app.request(path, {
       ...init,
@@ -30,11 +35,11 @@ const bearer = (token: string, tenant?: string) => ({
   ...(tenant ? { "x-facin-tenant": tenant } : {}),
 });
 
-async function dono(req: ReturnType<typeof setup>["req"], pin = "1357") {
+async function dono(req: ReturnType<typeof setup>["req"], pin = "135790") {
   const criado = await req("/api/owner/setup", {
     method: "POST",
     body: JSON.stringify({ pin }),
-  });
+  }, { "x-facin-suporte": "suporte-teste" });
   if (criado.res.status !== 200 && criado.res.status !== 409) {
     throw new Error(JSON.stringify(criado.body));
   }
@@ -113,19 +118,19 @@ test("plg: contador sobe só na entrega e uma vez por pedido", async () => {
   assert.equal(antes.body.pedidosEntregues, 0);
 
   const cancelado = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
-  const cancel = await req(`/api/owner/pedidos/${cancelado.body.pedido.id}/status`, {
+  const cancel = await req(`/api/owner/pedidos/${await idDe(cancelado)}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "cancelado" }),
   }, auth);
   assert.equal(cancel.res.status, 200);
   const meio = await req("/api/owner/plano", undefined, auth);
   assert.equal(meio.body.pedidosEntregues, 0);
 
-  const ok = await entregar(req, auth, criado.body.pedido.id);
+  const ok = await entregar(req, auth, await idDe(criado));
   assert.equal(ok.res.status, 200);
   const depois = await req("/api/owner/plano", undefined, auth);
   assert.equal(depois.body.pedidosEntregues, 1);
 
-  await contarEntrega("default", criado.body.pedido.id);
+  await contarEntrega("default", await idDe(criado));
   const deNovo = await req("/api/owner/plano", undefined, auth);
   assert.equal(deNovo.body.pedidosEntregues, 1);
 });
@@ -154,7 +159,7 @@ test("plg: teto abre carência sem bloquear; o fim bloqueia só pedido novo", as
   );
   const criado = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
   assert.equal(criado.res.status, 201);
-  const entrega = await entregar(req, auth, criado.body.pedido.id);
+  const entrega = await entregar(req, auth, await idDe(criado));
   assert.equal(entrega.res.status, 200);
   const aviso = await req("/api/owner/plano", undefined, auth);
   assert.equal(aviso.body.pedidosEntregues, 200);
@@ -173,7 +178,7 @@ test("plg: teto abre carência sem bloquear; o fim bloqueia só pedido novo", as
   assert.equal(bloqueado.res.status, 403);
   assert.match(String(bloqueado.body.error), /pausados/);
 
-  const segue = await req(`/api/owner/pedidos/${durante.body.pedido.id}/status`, {
+  const segue = await req(`/api/owner/pedidos/${await idDe(durante)}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "em_preparo" }),
   }, auth);
   assert.equal(segue.res.status, 200);
@@ -187,7 +192,7 @@ test("plg: teto abre carência sem bloquear; o fim bloqueia só pedido novo", as
 });
 
 test("plg: plano pago não bloqueia e tira a marca", async () => {
-  const { req } = setup();
+  const { req } = setup({ FACIN_SUPORTE_TOKEN: "suporte-teste" });
   const auth = await dono(req);
   const mes = mesEmSaoPaulo(new Date());
   await run(
@@ -206,11 +211,17 @@ test("plg: plano pago não bloqueia e tira a marca", async () => {
   const lojaGratis = await req("/api/public/loja");
   assert.equal(lojaGratis.body.marca, true);
 
-  const pago = await req("/api/owner/plano", {
+  // O dono não se promove: o pago vem do thelinkpays ou do suporte.
+  const proprio = await req("/api/owner/plano", {
     method: "POST",
     body: JSON.stringify({ plano: "pago" }),
   }, auth);
-  assert.equal(pago.res.status, 200);
+  assert.equal(proprio.res.status, 403);
+  const pago = await req("/api/suporte/plano", {
+    method: "POST",
+    body: JSON.stringify({ plano: "pago" }),
+  }, { "x-facin-suporte": "suporte-teste" });
+  assert.equal(pago.res.status, 200, JSON.stringify(pago.body));
   assert.equal(pago.body.plano, "pago");
   assert.equal(pago.body.teto, null);
   assert.equal(pago.body.marca, false);

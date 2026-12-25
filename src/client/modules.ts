@@ -14,3 +14,6 @@ export const MODULOS = [
 ] as const;
 
 export type Modulo = (typeof MODULOS)[number][0];
+
+/** Atendente e entregador só veem os pedidos (o servidor fecha o resto). */
+export const MODULOS_EQUIPE: ReadonlyArray<readonly [Modulo, string]> = [["pedidos", "Pedidos"]];

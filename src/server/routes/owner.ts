@@ -1,14 +1,24 @@
 /**
  * Rotas do dono — painel, PIN, pedidos, produtos, clientes, caixa.
+ *
+ * O PIN (setup/login/status) é público por necessidade; o resto passa
+ * pela guarda do index.ts e exige o token do dono do próprio tenant (ou
+ * o da equipe, só nas rotas do papel — ver lib/auth.ts).
+ * O login por PIN tem limite de tentativas por tenant e por IP.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import {
   requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin,
-  ownerHasPin, accessConfigured,
+  ownerHasPin, criarPinDaConta, verifyOwner, STATUS_DO_ENTREGADOR, RECORTE_ENTREGADOR,
+  requireDono, trocarPin,
 } from "../lib/auth.ts";
-import { getSettings } from "../lib/settings.ts";
+import {
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
+} from "../core/limite.ts";
+import { signOwnerToken } from "../core/cripto.ts";
+import { getSettings, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
 import {
   canTransition, caixaDoDia, resumoDoDia, getPedido, listPedidoItens,
   devolverEstoque, isValidFormaPagamento, applyStockDecrement,
@@ -16,7 +26,7 @@ import {
 import { createPedido } from "../lib/create-pedido.ts";
 import { carregarPedidoFila, gerarFilaParaPedido, cancelarFilaPendente } from "../lib/lembretes.ts";
 import { recorrenciaCliente } from "../lib/retencao.ts";
-import { buildPixPayload } from "../lib/pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 import { ensureSeeded } from "../seed.ts";
 import { caixaNoPeriodo, contarEntrega, diaEmSaoPaulo, painelPlano, podeCriarBairro } from "../lib/plg.ts";
 import { isValidDateBR } from "../../shared/format.ts";
@@ -31,13 +41,24 @@ async function guard(c: Parameters<typeof requireOwner>[0]) {
   return requireOwner(c);
 }
 
+// Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
+// instalação nova. Uma revenda cadastrada só cria o PIN já logada na conta.
 ownerRoutes.post("/api/owner/setup", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
-  const result = await setupOwnerPin(c, tenant, String(body?.pin ?? ""));
+  const pin = String(body?.pin ?? "");
+  if (await verifyOwner(c as never)) {
+    const result = await criarPinDaConta(tenant, pin);
+    if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
+    return c.json({ ok: true });
+  }
+  if (await ownerHasPin(c, tenant)) {
+    return c.json({ error: "PIN já criado para esta revenda — entre com o PIN." }, 409);
+  }
+  const result = await setupOwnerPin(c as never, tenant, pin);
   if (!result.ok) {
-    const status = result.error?.includes("já criado") ? 409 : 400;
-    return c.json({ error: result.error }, status);
+    if (result.status === 409) return c.json({ error: "Entre com a conta da revenda para criar o PIN." }, 401);
+    return c.json({ error: result.error }, result.status ?? 400);
   }
   return c.json({ ok: true });
 });
@@ -45,21 +66,47 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
 ownerRoutes.post("/api/owner/login", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+  const chaveConta = `pin:${tenant}`;
+  // Conta a tentativa ANTES de conferir o PIN: uma rajada em paralelo não
+  // passa do limite (antes, 30 PINs ao mesmo tempo eram todos conferidos).
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
   if (!result.ok) return c.json({ error: result.error }, 401);
+  await limparTentativas(chaveConta);
   return c.json({ ok: true, token: result.token, tenant });
+});
+
+// Trocar (ou criar) o PIN: só o dono, e com o PIN atual ou a senha da conta
+// quando já há PIN. O token da equipe nunca chega aqui (requireDono). Errar o
+// PIN atual conta no mesmo limite do login por PIN.
+ownerRoutes.post("/api/owner/pin", async (c) => {
+  const tenant = tenantId(c as never);
+  if (!(await requireDono(c as never))) return c.json({ error: "Login necessário." }, 401);
+  const body = await c.req.json().catch(() => null) as { pin?: string; pin_atual?: string; senha_atual?: string } | null;
+  const chaveConta = `pin:${tenant}`;
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  const result = await trocarPin(tenant, String(body?.pin ?? ""), {
+    pin: body?.pin_atual ? String(body.pin_atual) : undefined,
+    senha: body?.senha_atual ? String(body.senha_atual) : undefined,
+  });
+  if (!result.ok) return c.json({ error: result.error }, result.status);
+  await limparTentativas(chaveConta);
+  // Segredo novo: os tokens antigos caem; o dono segue com este.
+  return c.json({ ok: true, token: await signOwnerToken(result.segredo, tenant, 24 * 60 * 60), tenant });
 });
 
 ownerRoutes.get("/api/owner/status", async (c) => {
   const tenant = tenantId(c);
   const hasPin = await ownerHasPin(c, tenant);
-  return c.json({ tenant, hasPin, accessConfigured: accessConfigured(c) });
+  return c.json({ tenant, hasPin });
 });
 
 ownerRoutes.get("/api/owner/me", async (c) => {
-  const owner = await requireOwnerStrict(c);
+  const owner = await requireOwnerStrict(c as never);
   if (!owner) return c.json({ error: "Login necessário." }, 401);
-  return c.json({ tenant: owner.tenant, email: owner.email ?? null, iss: owner.iss ?? null });
+  return c.json({ tenant: owner.tenant, papel: owner.papel, iss: owner.iss ?? null });
 });
 
 ownerRoutes.get("/api/owner/resumo", async (c) => {
@@ -71,7 +118,7 @@ ownerRoutes.get("/api/owner/resumo", async (c) => {
   const settings = await getSettings(tenant);
   return c.json({
     ...resumo,
-    shopName: settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "Gás e Água Piloto",
+    shopName: nomeDaLoja(settings, tenant, c.env as Record<string, unknown>),
   });
 });
 
@@ -122,7 +169,8 @@ ownerRoutes.post("/api/owner/caixa", async (c) => {
 });
 
 ownerRoutes.get("/api/owner/pedidos", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const quem = await guard(c);
+  if (!quem) return c.json({ error: "Login necessário." }, 401);
   await ensureSeeded();
   const tenant = tenantId(c);
   const status = c.req.query("status");
@@ -131,16 +179,32 @@ ownerRoutes.get("/api/owner/pedidos", async (c) => {
              FROM pedidos p LEFT JOIN clientes c ON c.id = p.cliente_id AND c.tenant_id = p.tenant_id
              WHERE p.tenant_id = ?`;
   const params: unknown[] = [tenant];
+  // O entregador só vê o que está para sair, em rota e o entregue hoje; o
+  // histórico com nome, telefone e endereço de todo cliente é do dono.
+  if (quem.papel === "entregador") sql += ` AND ${RECORTE_ENTREGADOR}`;
   if (status) { sql += " AND p.status = ?"; params.push(status); }
   if (data) { sql += " AND date(p.created_at) = ?"; params.push(data); }
   sql += " ORDER BY p.id DESC LIMIT 100";
   return c.json({ pedidos: await query(sql, params) });
 });
 
+/** O entregador alcança este pedido? (ver RECORTE_ENTREGADOR) */
+async function pedidoDoEntregador(tenant: string, id: number): Promise<boolean> {
+  const row = await get(
+    `SELECT p.id FROM pedidos p WHERE p.tenant_id = ? AND p.id = ? AND ${RECORTE_ENTREGADOR}`,
+    [tenant, id],
+  );
+  return !!row;
+}
+
 ownerRoutes.get("/api/owner/pedidos/:id", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const quem = await guard(c);
+  if (!quem) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
   const id = Number(c.req.param("id"));
+  if (quem.papel === "entregador" && !(await pedidoDoEntregador(tenant, id))) {
+    return c.json({ error: "Pedido não encontrado." }, 404);
+  }
   const pedido = await getPedido(tenant, id);
   if (!pedido) return c.json({ error: "Pedido não encontrado." }, 404);
   const itens = await listPedidoItens(tenant, id);
@@ -168,22 +232,31 @@ ownerRoutes.post("/api/owner/pedidos", async (c) => {
   });
   if (!result.ok) return c.json({ error: result.error }, result.status);
   const settings = await getSettings(tenant);
-  const shopName = settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "Gás e Água Piloto";
+  const shopName = nomeDaLoja(settings, tenant, c.env as Record<string, unknown>);
   const fila = await carregarPedidoFila(tenant, Number(result.pedido.id));
   if (fila) await gerarFilaParaPedido(tenant, fila, shopName);
   return c.json(result, 201);
 });
 
 ownerRoutes.patch("/api/owner/pedidos/:id/status", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const quem = await guard(c);
+  if (!quem) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
   const id = Number(c.req.param("id"));
   const body = await c.req.json().catch(() => null) as {
     status?: string; forma_pagamento?: string; pagamento_confirmado?: boolean;
   } | null;
+  if (quem.papel === "entregador" && !(await pedidoDoEntregador(tenant, id))) {
+    return c.json({ error: "Pedido não encontrado." }, 404);
+  }
   const pedido = await getPedido(tenant, id) as { status: string; forma_pagamento: string } | null;
   if (!pedido) return c.json({ error: "Pedido não encontrado." }, 404);
   const next = String(body?.status ?? "");
+  // O entregador só marca a saída e a entrega; cancelar e preparar ficam
+  // com o dono e o atendente.
+  if (quem.papel === "entregador" && !STATUS_DO_ENTREGADOR.includes(next)) {
+    return c.json({ error: "O entregador só marca saída para entrega e entregue." }, 403);
+  }
   if (!canTransition(pedido.status, next)) {
     return c.json({ error: `Não dá para ir de ${pedido.status} para ${next}.` }, 400);
   }
@@ -405,16 +478,17 @@ ownerRoutes.patch("/api/owner/bairros/:id", async (c) => {
 
 ownerRoutes.get("/api/owner/pix", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
-  const chave = c.env?.FACIN_PIX_CHAVE as string | undefined;
-  const nome = c.env?.FACIN_PIX_NOME as string | undefined;
-  const cidade = c.env?.FACIN_PIX_CIDADE as string | undefined;
+  const tenant = tenantId(c);
+  const settings = await getSettings(tenant);
+  const env = c.env as Record<string, unknown>;
+  const pix = pixDaLoja(settings, tenant, env, nomeDaLoja(settings, tenant, env));
   const valor = Number(c.req.query("valor") ?? 0);
   const txid = c.req.query("txid") ?? "FACIN";
-  if (!chave || !nome || !cidade) {
+  if (!pix) {
     return c.json({ configurado: false, payload: "" });
   }
   return c.json({
     configurado: true,
-    payload: buildPixPayload({ chave, nome, cidade, valor, txid }),
+    payload: buildPixPayload({ ...pix, valor, txid }),
   });
 });
