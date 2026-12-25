@@ -218,6 +218,15 @@ CREATE TABLE IF NOT EXISTS uso_evento (
   PRIMARY KEY (tenant_id, pedido_id)
 );
 
+-- Endereços antigos: depois de uma troca, o slug de antes fica reservado
+-- para sempre (cartão, WhatsApp salvo e QR antigos nunca caem na vitrine e
+-- no Pix de outra revenda). Migração versionada: migrations/002-seguranca.sql.
+CREATE TABLE IF NOT EXISTS slugs_antigos (
+  slug TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
 -- Limite de tentativas de login e de cadastro (core/limite.ts).
 -- Migração versionada: migrations/002-seguranca.sql.
 CREATE TABLE IF NOT EXISTS tentativas_login (

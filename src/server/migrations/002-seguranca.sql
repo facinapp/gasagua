@@ -11,6 +11,8 @@
 --  - Troca de endereço registrada (só uma vez, antes de pagar).
 --  - Tabela de tentativas para o limite de login, de cadastro, do pedido
 --    público e da consulta pública de pedido.
+--  - Tabela de endereços antigos: depois de uma troca, o slug de antes fica
+--    reservado para sempre (ninguém mais se cadastra nele).
 --  - Toda revenda com acesso (owner_auth) ganha linha em `tenants`. Uma
 --    revenda antiga do piloto sem essa linha ficava "livre" para a troca de
 --    endereço e para o cadastro de outra pessoa. O código novo já olha todas
@@ -29,3 +31,4 @@ ALTER TABLE configuracoes ADD COLUMN pix_cidade TEXT NOT NULL DEFAULT '';
 ALTER TABLE tenants ADD COLUMN slug_trocado_em TEXT NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS tentativas_login (chave TEXT PRIMARY KEY, tentativas INTEGER NOT NULL DEFAULT 0, janela_inicio INTEGER NOT NULL DEFAULT 0, bloqueado_ate INTEGER NOT NULL DEFAULT 0);
 INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) SELECT tenant_id, '', '' FROM owner_auth WHERE tenant_id NOT IN (SELECT tenant_id FROM tenants);
+CREATE TABLE IF NOT EXISTS slugs_antigos (slug TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')));

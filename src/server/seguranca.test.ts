@@ -778,3 +778,54 @@ test("código: sufixo aleatório; sabendo o telefone e o próprio código não s
   const antigoMeus = await req("GET", `/api/public/meus-pedidos${qs}&codigo=PED-77&telefone=(81) 98888-7777`, undefined, ip);
   assert.equal(antigoMeus.status, 404);
 });
+
+test("endereço antigo: depois da troca fica reservado para sempre e a vitrine antiga dá 404", async () => {
+  const { req, sqlite } = setup();
+  const ze = await criarRevenda(req, "Gas do Ze Antigo");
+  const antigo = ze.tenant;
+  const troca = await req("POST", "/api/auth/slug", { slug: "ze-gas-novo" }, ze.auth);
+  assert.equal(troca.status, 200, JSON.stringify(troca.body));
+  // Outro cadastro com o mesmo nome não pega o endereço antigo.
+  const outro = await criarRevenda(req, "Gas do Ze Antigo");
+  assert.notEqual(outro.tenant, antigo);
+  // Nem a troca de endereço de outra revenda.
+  const pega = await req("POST", "/api/auth/slug", { slug: antigo }, outro.auth);
+  assert.equal(pega.status, 409, JSON.stringify(pega.body));
+  // A vitrine e o pedido pelo endereço antigo: 404, nenhuma linha nova.
+  const [produto] = await produtos(req, "ze-gas-novo");
+  assert.equal((await req("GET", `/api/public/loja?tenant=${antigo}`)).status, 404);
+  assert.equal((await req("POST", `/api/public/pedidos?tenant=${antigo}`, pedido(produto))).status, 404);
+  for (const t of ["pedidos", "clientes", "tenant_plano", "owner_auth"]) assert.equal(linhas(sqlite, t, antigo), 0, t);
+  assert.equal((await req("GET", "/api/public/loja?tenant=ze-gas-novo")).status, 200);
+});
+
+test("corrida: duas trocas de endereço ao mesmo tempo não dividem a revenda", async () => {
+  const { req, sqlite } = setup();
+  const revenda = await criarRevenda(req, "Revenda Corrida Slug");
+  const [produto] = await produtos(req, revenda.tenant);
+  assert.equal((await req("POST", `/api/public/pedidos?tenant=${revenda.tenant}`, pedido(produto))).status, 201);
+  const r = await Promise.all(["corrida-um", "corrida-dois", "corrida-tres"].map((slug) =>
+    req("POST", "/api/auth/slug", { slug }, revenda.auth)));
+  const ok = r.filter((x) => x.status === 200);
+  assert.equal(ok.length, 1, r.map((x) => `${x.status} ${JSON.stringify(x.body)}`).join(" | "));
+  const novo = ok[0].body.tenant as string;
+  for (const t of ["tenants", "owner_auth", "tenant_contas", "produtos", "pedidos", "clientes"]) {
+    assert.equal(linhas(sqlite, t, revenda.tenant), 0, `${t} ficou no endereço antigo`);
+  }
+  for (const slug of ["corrida-um", "corrida-dois", "corrida-tres"].filter((s) => s !== novo)) {
+    assert.equal(linhas(sqlite, "tenants", slug), 0);
+    assert.equal(linhas(sqlite, "produtos", slug), 0);
+  }
+  assert.ok(linhas(sqlite, "pedidos", novo) === 1);
+});
+
+test("corrida: dois cadastros ao mesmo tempo com o mesmo e-mail não deixam revenda solta", async () => {
+  const { req, sqlite } = setup();
+  const r = await Promise.all([0, 1, 2].map((i) => req("POST", "/api/auth/cadastro", {
+    email: "mesmo@email.com", senha: "senha123", nome_empresa: `Revenda Dupla ${i}`,
+  }, { "cf-connecting-ip": `198.51.100.${240 + i}` })));
+  const status = r.map((x) => x.status).sort();
+  assert.deepEqual(status, [201, 409, 409], JSON.stringify(r.map((x) => x.body)));
+  const soltas = sqlite.prepare("SELECT tenant_id FROM tenants WHERE tenant_id <> 'default' AND tenant_id NOT IN (SELECT tenant_id FROM tenant_contas)").all();
+  assert.deepEqual(soltas, []);
+});

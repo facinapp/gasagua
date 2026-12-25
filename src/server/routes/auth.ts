@@ -73,6 +73,8 @@ const PLANO_SOLTO = "plano = 'gratis' AND usuarios_extras = 0 AND origem = 'manu
 async function slugEmUso(slug: string): Promise<boolean> {
   if (slug === DEFAULT_TENANT) return true;
   if (await get("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [slug])) return true;
+  // Endereço que uma revenda já usou e trocou: reservado para sempre.
+  if (await get("SELECT slug FROM slugs_antigos WHERE slug = ?", [slug])) return true;
   for (const tabela of TABELAS_TENANT) {
     const filtro = tabela === "tenant_plano" ? ` AND NOT (${PLANO_SOLTO})` : "";
     const row = await get(`SELECT tenant_id FROM ${tabela} WHERE tenant_id = ?${filtro} LIMIT 1`, [slug]);
@@ -110,7 +112,7 @@ async function issueToken(tenant: string): Promise<string> {
  * Cria a revenda nova num endereço LIVRE (nunca num em uso: segue para
  * `-2`, `-3`...). O e-mail já foi conferido como livre por quem chama.
  */
-async function criarRevenda(email: string, nomeEmpresa: string, googleSub?: string): Promise<string> {
+async function criarRevenda(email: string, nomeEmpresa: string, googleSub?: string): Promise<string | null> {
   let slug = slugifyTenant(nomeEmpresa) || slugifyTenant(email.split("@")[0]);
   if (!isValidTenantSlug(slug)) slug = `gasagua-${Date.now().toString(36)}`;
   let candidate = slug;
@@ -124,10 +126,17 @@ async function criarRevenda(email: string, nomeEmpresa: string, googleSub?: stri
     }
     candidate = `${slug}-${n++}`;
   }
-  await run(
-    "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub, papel) VALUES (?, ?, ?, '', ?, 'dono')",
+  // Dois cadastros ao mesmo tempo com o mesmo e-mail: o segundo não cria a
+  // conta (e-mail é UNIQUE) e devolve o endereço que acabou de reservar, em
+  // vez de 500 com uma linha solta em `tenants`.
+  const conta = await run(
+    "INSERT OR IGNORE INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub, papel) VALUES (?, ?, ?, '', ?, 'dono')",
     [candidate, email, nomeEmpresa, googleSub ?? ""],
   );
+  if (!conta.changes) {
+    await run("DELETE FROM tenants WHERE tenant_id = ?", [candidate]);
+    return null;
+  }
   // O segredo do token nasce junto com a revenda: ninguém cria o acesso
   // dela de fora (o /api/owner/setup não vale para revenda cadastrada).
   await tenantSecret(candidate);
@@ -152,8 +161,6 @@ async function tokenDaConta(conta: { id: number; tenant_id: string; papel: strin
 }
 
 authRoutes.post("/api/auth/cadastro", async (c) => {
-  const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const body = await c.req.json().catch(() => null) as {
     email?: string; senha?: string; nome?: string; nome_empresa?: string;
   } | null;
@@ -164,9 +171,14 @@ authRoutes.post("/api/auth/cadastro", async (c) => {
   if (!EMAIL_RE.test(email)) return c.json({ error: "Informe um e-mail válido." }, 400);
   if (senha.length < 6) return c.json({ error: "A senha precisa ter ao menos 6 caracteres." }, 400);
   if (nomeEmpresa.length < 2) return c.json({ error: "Informe o nome da empresa." }, 400);
+  // Conta depois de validar o formulário (erro de digitação não bloqueia
+  // quem divide o IP) e antes de olhar o e-mail.
+  const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const exists = await get("SELECT id FROM tenant_contas WHERE email = ?", [email]);
   if (exists) return c.json({ error: "Este e-mail já está cadastrado." }, 409);
   const tenant = await criarRevenda(email, nomeEmpresa);
+  if (!tenant) return c.json({ error: "Este e-mail já está cadastrado." }, 409);
   await run(
     "UPDATE tenant_contas SET senha_hash = ?, nome = ? WHERE email = ?",
     [await hashPin(senha), nomeEmpresa, email],
@@ -235,6 +247,7 @@ authRoutes.post("/api/auth/google", async (c) => {
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const nome = String(body?.nome_empresa ?? claims.nome ?? "").trim() || claims.email.split("@")[0];
   const tenant = await criarRevenda(claims.email, nome, claims.sub);
+  if (!tenant) return c.json({ error: "Este e-mail já tem conta. Entre com o e-mail e a senha." }, 409);
   return c.json({ ok: true, token: await issueToken(tenant), tenant, papel: "dono", created: true }, 201);
 });
 
@@ -318,7 +331,24 @@ authRoutes.post("/api/auth/slug", async (c) => {
   if (await slugEmUso(slug)) return c.json({ error: "Este link já está em uso." }, 409);
   // Só a linha de plano grátis que uma visita criou bateria na chave primária.
   await limparPlanoSolto(slug);
-  await run("UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ?", [slug, tenant]);
+  // O endereço de agora fica reservado para sempre. A chave primária também
+  // é a trava: de duas trocas ao mesmo tempo da mesma revenda, só uma grava
+  // esta linha; a outra recebe 409 e não mexe em nada (antes as tabelas
+  // podiam ficar divididas entre dois endereços).
+  const reserva = await run("INSERT OR IGNORE INTO slugs_antigos (slug, tenant_id) VALUES (?, ?)", [tenant, slug]);
+  if (!reserva.changes) {
+    return c.json({ error: "O endereço já está sendo trocado. Recarregue a página." }, 409);
+  }
+  // Só troca se ainda não trocou; outra revenda que pegou o mesmo endereço
+  // novo no mesmo instante bate na chave primária de `tenants`.
+  const movido = await run(
+    "UPDATE OR IGNORE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ? AND slug_trocado_em = ''",
+    [slug, tenant],
+  );
+  if (!movido.changes) {
+    await run("DELETE FROM slugs_antigos WHERE slug = ? AND tenant_id = ?", [tenant, slug]);
+    return c.json({ error: "Este link já está em uso." }, 409);
+  }
   for (const table of TABELAS_TENANT) {
     await run(`UPDATE ${table} SET tenant_id = ? WHERE tenant_id = ?`, [slug, tenant]);
   }
