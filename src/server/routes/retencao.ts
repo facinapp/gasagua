@@ -4,7 +4,7 @@
 import { Hono } from "hono";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
-import { getSettings } from "../lib/settings.ts";
+import { getSettings, nomeDaLoja } from "../lib/settings.ts";
 import { listarRecompra, listarRetorno } from "../lib/retencao.ts";
 import { recompraMessage, retornoMessage, waMeLink } from "../../shared/mensagens.ts";
 import { painelPlano } from "../lib/plg.ts";
@@ -30,7 +30,7 @@ retencaoRoutes.get("/api/retencao/voltar", async (c) => {
   const hoje = new Date().toISOString().slice(0, 10);
   const lista = await listarRetorno(tenant, settings.retorno_dias, hoje);
   const perto = await listarRecompra(tenant, settings.retorno_dias, hoje);
-  const shopName = settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "Gás e Água Piloto";
+  const shopName = nomeDaLoja(settings, tenant, c.env as Record<string, unknown>);
   return c.json({
     bloqueado: false,
     retorno_dias: settings.retorno_dias,

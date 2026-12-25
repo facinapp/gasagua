@@ -187,7 +187,7 @@ test("plg: teto abre carência sem bloquear; o fim bloqueia só pedido novo", as
 });
 
 test("plg: plano pago não bloqueia e tira a marca", async () => {
-  const { req } = setup();
+  const { req } = setup({ FACIN_SUPORTE_TOKEN: "suporte-teste" });
   const auth = await dono(req);
   const mes = mesEmSaoPaulo(new Date());
   await run(
@@ -206,11 +206,17 @@ test("plg: plano pago não bloqueia e tira a marca", async () => {
   const lojaGratis = await req("/api/public/loja");
   assert.equal(lojaGratis.body.marca, true);
 
-  const pago = await req("/api/owner/plano", {
+  // O dono não se promove: o pago vem do thelinkpays ou do suporte.
+  const proprio = await req("/api/owner/plano", {
     method: "POST",
     body: JSON.stringify({ plano: "pago" }),
   }, auth);
-  assert.equal(pago.res.status, 200);
+  assert.equal(proprio.res.status, 403);
+  const pago = await req("/api/suporte/plano", {
+    method: "POST",
+    body: JSON.stringify({ plano: "pago" }),
+  }, { "x-facin-suporte": "suporte-teste" });
+  assert.equal(pago.res.status, 200, JSON.stringify(pago.body));
   assert.equal(pago.body.plano, "pago");
   assert.equal(pago.body.teto, null);
   assert.equal(pago.body.marca, false);

@@ -1,10 +1,15 @@
 /**
- * Plano da revenda: leitura, ativação manual, rota do mês e pessoas do painel.
+ * Plano da revenda: leitura, rota do mês e pessoas do painel.
+ *
+ * O plano pago vem do thelinkpays (lib/thelinkpays.ts) ou do suporte do
+ * facin (/api/suporte/plano, com segredo próprio). O dono nunca se promove
+ * ao pago nem ganha pessoas extras pelo painel. Plano e pessoas são só do
+ * dono: o token da equipe não abre estas rotas.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { requireOwner } from "../lib/auth.ts";
+import { requireDono as requireOwner } from "../lib/auth.ts";
 import { hashPin } from "../core/cripto.ts";
 import {
   definirPlano, painelPlano, podeAdicionarPessoa, resumoRota, type PlanoCodigo,
@@ -20,23 +25,64 @@ plgRoutes.get("/api/owner/plano", async (c) => {
   return c.json(await painelPlano(tenantId(c)));
 });
 
+/** Lê plano e pessoas extras do corpo. Erro de validação vira string. */
+function lerPlano(body: { plano?: string; usuarios_extras?: number } | null):
+  { plano: PlanoCodigo; extras?: number } | string {
+  const plano = body?.plano === "pago" ? "pago" : body?.plano === "gratis" ? "gratis" : "";
+  if (!plano) return "Informe o plano: grátis ou pago.";
+  const extras = body?.usuarios_extras === undefined ? undefined : Number(body.usuarios_extras);
+  if (extras !== undefined && (!Number.isInteger(extras) || extras < 0 || extras > 30)) {
+    return "Informe as pessoas extras entre 0 e 30.";
+  }
+  return { plano, extras };
+}
+
+// O dono só volta para o grátis. O pago e as pessoas extras custam
+// dinheiro: vêm da assinatura no thelinkpays ou do suporte, nunca daqui
+// (antes qualquer dono fazia {plano:"pago"} e furava o teto de pedidos).
 plgRoutes.post("/api/owner/plano", async (c) => {
   const owner = await requireOwner(c);
   if (!owner) return c.json({ error: "Login necessário." }, 401);
   const body = await c.req.json().catch(() => null) as { plano?: string; usuarios_extras?: number } | null;
-  const plano = body?.plano === "pago" ? "pago" : body?.plano === "gratis" ? "gratis" : "";
-  if (!plano) return c.json({ error: "Informe o plano: grátis ou pago." }, 400);
-  const extras = body?.usuarios_extras === undefined ? undefined : Number(body.usuarios_extras);
-  if (extras !== undefined && (!Number.isInteger(extras) || extras < 0 || extras > 30)) {
-    return c.json({ error: "Informe as pessoas extras entre 0 e 30." }, 400);
-  }
+  const lido = lerPlano(body);
+  if (typeof lido === "string") return c.json({ error: lido }, 400);
   const atual = await painelPlano(tenantId(c));
-  const next = await definirPlano(
-    tenantId(c),
-    plano as PlanoCodigo,
-    extras === undefined ? atual.usuarios.extras : extras,
-  );
-  return c.json(next);
+  if (lido.plano === "pago" || (lido.extras !== undefined && lido.extras !== atual.usuarios.extras)) {
+    return c.json({ error: "O plano pago é assinado pelo botão Assinar o plano pago. Para pessoas extras, fale com o suporte." }, 403);
+  }
+  return c.json(await definirPlano(tenantId(c), "gratis", atual.usuarios.extras));
+});
+
+/** Comparação em tempo constante para o segredo do suporte. */
+function segredoConfere(esperado: string, recebido: string): boolean {
+  const a = new TextEncoder().encode(esperado);
+  const b = new TextEncoder().encode(recebido);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  return diff === 0;
+}
+
+/**
+ * Ativação manual do plano pelo suporte do facin (nunca pelo dono).
+ * Protegida pelo segredo FACIN_SUPORTE_TOKEN no header `x-facin-suporte`;
+ * sem o segredo configurado no Worker, a rota fica desligada (503).
+ * A revenda vem de `?tenant=` ou `x-facin-tenant` e tem de existir.
+ */
+plgRoutes.post("/api/suporte/plano", async (c) => {
+  const segredo = (c.env as Record<string, unknown> | undefined)?.FACIN_SUPORTE_TOKEN;
+  const esperado = typeof segredo === "string" ? segredo : "";
+  if (!esperado) return c.json({ error: "A ativação manual do plano não está ligada neste ambiente." }, 503);
+  if (!segredoConfere(esperado, c.req.header("x-facin-suporte") ?? "")) {
+    return c.json({ error: "Acesso do suporte inválido." }, 401);
+  }
+  const tenant = tenantId(c as never);
+  const existe = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
+  if (!existe) return c.json({ error: "Revenda não encontrada." }, 404);
+  const body = await c.req.json().catch(() => null) as { plano?: string; usuarios_extras?: number } | null;
+  const lido = lerPlano(body);
+  if (typeof lido === "string") return c.json({ error: lido }, 400);
+  const atual = await painelPlano(tenant);
+  return c.json(await definirPlano(tenant, lido.plano, lido.extras ?? atual.usuarios.extras));
 });
 
 plgRoutes.get("/api/owner/rota", async (c) => {

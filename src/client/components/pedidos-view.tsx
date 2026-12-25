@@ -11,7 +11,7 @@ import { SkeletonList } from "./ui/skeleton";
 import { PedidoDetail } from "./pedido-detail";
 import { PedidoNovo } from "./pedido-novo";
 
-export function PedidosView({ onAuth }: { onAuth: () => void }) {
+export function PedidosView({ onAuth, podeLancar = true }: { onAuth: () => void; podeLancar?: boolean }) {
   const { data, erro, loading, reload } = useLoad(
     () => api<{ pedidos: Pedido[] }>("GET", "/api/owner/pedidos"),
     onAuth,
@@ -28,7 +28,7 @@ export function PedidosView({ onAuth }: { onAuth: () => void }) {
   const pedidos = data?.pedidos ?? [];
   return (
     <Screen title="Pedidos" lede="Toque um pedido para ver o detalhe e avançar a entrega.">
-      <button type="button" class="btn-primary" onClick={() => setTela("novo")}>Novo pedido</button>
+      {podeLancar ? <button type="button" class="btn-primary" onClick={() => setTela("novo")}>Novo pedido</button> : null}
       {loading && !data ? <SkeletonList /> : null}
       {erro ? <ErrorState message={erro} onRetry={reload} /> : null}
       {!loading && !erro && pedidos.length === 0 ? (
@@ -36,8 +36,8 @@ export function PedidosView({ onAuth }: { onAuth: () => void }) {
           mark="PED"
           title="Nenhum pedido ainda"
           text="Quando alguém pedir pelo link, ou você lançar aqui, o pedido aparece nesta lista."
-          actionLabel="Lançar pedido"
-          onAction={() => setTela("novo")}
+          actionLabel={podeLancar ? "Lançar pedido" : undefined}
+          onAction={podeLancar ? () => setTela("novo") : undefined}
         />
       ) : null}
       {pedidos.map((p) => (

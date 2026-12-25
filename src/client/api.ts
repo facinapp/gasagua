@@ -180,6 +180,10 @@ export interface Settings {
   retorno_dias: number;
   estoque_alerta_padrao: number;
   horarios: Record<string, { aberto: boolean; inicio: string; fim: string }>;
+  /** Pix da própria revenda (CPF/CNPJ, celular +55, e-mail ou chave aleatória). */
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
 }
 
 export interface CaixaMovimento {

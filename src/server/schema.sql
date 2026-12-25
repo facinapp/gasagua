@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS tenants (
   tenant_id TEXT PRIMARY KEY,
   nome TEXT NOT NULL DEFAULT '',
   whatsapp TEXT NOT NULL DEFAULT '',
+  -- Troca de endereço (slug): uma vez só, antes do plano pago.
+  slug_trocado_em TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now'))
 );
 
@@ -53,6 +55,11 @@ CREATE TABLE IF NOT EXISTS configuracoes (
   horarios TEXT NOT NULL DEFAULT '{}',
   retorno_dias INTEGER NOT NULL DEFAULT 30,
   estoque_alerta_padrao INTEGER NOT NULL DEFAULT 5,
+  -- Pix da própria revenda (antes vinha de FACIN_PIX_* do Worker, igual
+  -- para todas).
+  pix_chave TEXT NOT NULL DEFAULT '',
+  pix_nome TEXT NOT NULL DEFAULT '',
+  pix_cidade TEXT NOT NULL DEFAULT '',
   updated_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_configuracoes_tenant ON configuracoes(tenant_id);
@@ -209,4 +216,13 @@ CREATE TABLE IF NOT EXISTS uso_evento (
   mes TEXT NOT NULL,
   created_at TEXT DEFAULT (datetime('now')),
   PRIMARY KEY (tenant_id, pedido_id)
+);
+
+-- Limite de tentativas de login e de cadastro (core/limite.ts).
+-- Migração versionada: migrations/002-seguranca.sql.
+CREATE TABLE IF NOT EXISTS tentativas_login (
+  chave TEXT PRIMARY KEY,
+  tentativas INTEGER NOT NULL DEFAULT 0,
+  janela_inicio INTEGER NOT NULL DEFAULT 0,
+  bloqueado_ate INTEGER NOT NULL DEFAULT 0
 );

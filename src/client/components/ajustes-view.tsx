@@ -29,7 +29,6 @@ export function AjustesView({
   const [falha, setFalha] = useState("");
   const [pix, setPix] = useState(false);
   const plano = useLoad(() => api<PlanoPainel>("GET", "/api/owner/plano"), onAuth);
-  const [extras, setExtras] = useState("0");
   const [pessoaNome, setPessoaNome] = useState("");
   const [pessoaEmail, setPessoaEmail] = useState("");
   const [pessoaSenha, setPessoaSenha] = useState("");
@@ -41,10 +40,6 @@ export function AjustesView({
       if (data.nome) onShopName(data.nome);
     }
   }, [data]);
-
-  useEffect(() => {
-    if (plano.data) setExtras(String(plano.data.usuarios.extras));
-  }, [plano.data?.usuarios.extras]);
 
   useEffect(() => {
     api<{ configurado: boolean }>("GET", "/api/owner/pix")
@@ -60,6 +55,7 @@ export function AjustesView({
       const next = await api<Settings>("PUT", "/api/settings", settings);
       setSettings(next);
       if (next.nome) onShopName(next.nome);
+      setPix(!!next.pix_chave);
       setMsg("Ajustes salvos.");
     } catch (err) {
       setFalha(mensagemDeErro(err, "Não foi possível salvar."));
@@ -70,8 +66,9 @@ export function AjustesView({
     setFalha("");
     setMsg("");
     try {
-      const res = await api<{ tenant: string }>("POST", "/api/auth/slug", { slug });
-      const token = getToken();
+      // O token antigo é do endereço antigo: o servidor devolve um novo.
+      const res = await api<{ tenant: string; token?: string }>("POST", "/api/auth/slug", { slug });
+      const token = res.token || getToken();
       if (token) setToken(token, res.tenant);
       setMsg(`Página atualizada: /p/${res.tenant}`);
     } catch (err) {
@@ -92,20 +89,6 @@ export function AjustesView({
       setMsg("Senha da conta atualizada.");
     } catch (err) {
       setFalha(mensagemDeErro(err, "Não foi possível atualizar a senha."));
-    }
-  }
-
-  async function marcarPlano(codigo: "gratis" | "pago") {
-    setFalha("");
-    setMsg("");
-    try {
-      await api("POST", "/api/owner/plano", { plano: codigo, usuarios_extras: Number(extras) || 0 });
-      setMsg(codigo === "pago"
-        ? "Plano pago registrado. Nada foi cobrado."
-        : "Voltou para o plano grátis. Nada foi cobrado.");
-      plano.reload();
-    } catch (err) {
-      setFalha(mensagemDeErro(err, "Não foi possível registrar o plano."));
     }
   }
 
@@ -187,6 +170,27 @@ export function AjustesView({
               </Card>
             );
           })}
+          <h2 class="block-title">Pix da revenda</h2>
+          <p class="item-meta">O código Pix do pedido usa esta chave. Sem chave, o pedido não mostra Pix.</p>
+          <Field
+            id="pix-chave"
+            label="Chave Pix"
+            value={settings.pix_chave}
+            onInput={(e) => setSettings({ ...settings, pix_chave: (e.target as HTMLInputElement).value })}
+          />
+          <p class="item-meta">CPF ou CNPJ só com números, celular com +55, e-mail ou a chave aleatória.</p>
+          <Field
+            id="pix-nome"
+            label="Nome de quem recebe"
+            value={settings.pix_nome}
+            onInput={(e) => setSettings({ ...settings, pix_nome: (e.target as HTMLInputElement).value })}
+          />
+          <Field
+            id="pix-cidade"
+            label="Cidade de quem recebe"
+            value={settings.pix_cidade}
+            onInput={(e) => setSettings({ ...settings, pix_cidade: (e.target as HTMLInputElement).value })}
+          />
           <button type="button" class="btn-primary" onClick={salvar}>Salvar ajustes</button>
 
           {pix ? (
@@ -208,13 +212,9 @@ export function AjustesView({
                 Pessoas no painel: <span class="font-mono">{plano.data.usuarios.usados}</span> de {plano.data.usuarios.limite}
               </p>
               <AssinarThelinkpays estado={tlp} />
-              {!tlp?.ligado && (<>
-              <Field id="extras" label="Pessoas extras liberadas na mão" inputMode="numeric" value={extras} onInput={(e) => setExtras((e.target as HTMLInputElement).value)} />
-              <div class="btn-row" style={{ marginTop: 12 }}>
-                <button type="button" class="btn-primary" onClick={() => marcarPlano("pago")}>Registrar plano pago</button>
-                <button type="button" class="btn-secondary" onClick={() => marcarPlano("gratis")}>Voltar ao grátis</button>
-              </div>
-              </>)}
+              {!tlp?.ligado && (
+                <p class="item-meta">Para ativar o plano pago ou liberar pessoas extras, fale com o suporte do facin.</p>
+              )}
             </Card>
           ) : null}
           <h2 class="block-title">Pessoa do painel</h2>
@@ -233,6 +233,7 @@ export function AjustesView({
 
           <h2 class="block-title">Página pública</h2>
           <p class="item-meta">Link de hoje: /p/{getTenant() || "sua-empresa"}</p>
+          <p class="item-meta">O link troca uma vez só, antes do plano pago. Depois, fale com o suporte.</p>
           <Field id="slug" label="Novo link" value={slug} onInput={(e) => setSlug((e.target as HTMLInputElement).value)} />
           <button type="button" class="btn-secondary" onClick={trocarSlug}>Atualizar link</button>
 

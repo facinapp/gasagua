@@ -1,6 +1,7 @@
 /**
- * Passe de produção: com o Access configurado, a rota do dono aceita o
- * token da conta ou do PIN (sem header do Access). Sem credencial, 401.
+ * Passe de produção: a rota do dono aceita o token da conta ou do PIN.
+ * As variáveis do Access que sobrarem no Worker não abrem nada (o Access
+ * saiu). Sem credencial, 401.
  * Token de outro tenant não passa. O nome da empresa vem de tenants.nome
  * quando configuracoes.nome está vazio, e o salvamento grava configuracoes.
  */
@@ -131,7 +132,8 @@ test("owner-strict: sessão por PIN → 200 com Access configurado", async () =>
   const me = await req("/api/owner/me", undefined, bearer(token, "default"));
   assert.equal(me.res.status, 200);
   assert.equal(me.body.tenant, "default");
-  assert.equal(me.body.iss, "pin");
+  assert.equal(me.body.iss, "facin");
+  assert.equal(me.body.papel, "dono");
 });
 
 test("owner-strict: nome vazio em configurações usa tenants.nome e salva no campo certo", async () => {

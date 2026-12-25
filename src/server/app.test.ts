@@ -77,8 +77,13 @@ test("API: pedido público cria PED-N e baixa estoque", async () => {
   const depois = await req("/api/public/produtos");
   const stockDepois = depois.body.produtos.find((p: any) => p.id === 1).stock;
   assert.equal(stockDepois, stockAntes - 1);
-  const meus = await req("/api/public/meus-pedidos?telefone=(81) 99999-8888");
+  // Só o telefone não lista mais nada; código E telefone mostram o pedido,
+  // sem endereço nem nome.
+  const soTelefone = await req("/api/public/meus-pedidos?telefone=(81) 99999-8888");
+  assert.equal(soTelefone.res.status, 400);
+  const meus = await req("/api/public/meus-pedidos?codigo=PED-1&telefone=(81) 99999-8888");
   assert.equal(meus.body.pedidos.length, 1);
+  assert.equal(meus.body.pedidos[0].endereco, undefined);
 });
 
 test("API: pedido rejeita telefone sem DDD e entrega sem endereço", async () => {
@@ -168,6 +173,8 @@ test("API: transições de status até entregue e caixa do dia", async () => {
 
 test("API: isolamento de tenant — pedido de A não aparece em B", async () => {
   const { req } = setup();
+  // O primeiro PIN do piloto só vale numa instalação nova (antes do cadastro).
+  const authA = await entrar(req);
   await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
   const cad = await req("/api/auth/cadastro", {
     method: "POST",
@@ -184,7 +191,6 @@ test("API: isolamento de tenant — pedido de A não aparece em B", async () => 
     authorization: `Bearer ${cad.body.token}`,
   });
   assert.equal(pedidosB.body.pedidos.length, 0);
-  const authA = await entrar(req);
   const pedidosA = await req("/api/owner/pedidos", undefined, authA);
   assert.ok(pedidosA.body.pedidos.length >= 1);
 });

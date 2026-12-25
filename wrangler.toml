@@ -8,22 +8,22 @@ binding = "DB"
 database_name = "db-gasagua"
 database_id = "db62016b-b82f-4755-98b3-bf878bb55689"
 
-# Staging (workers.dev) — piloto, sem dado real. As vars que precisam de
-# valor real (FACIN_PIX_CHAVE, FACIN_WHATSAPP, FACIN_OWNER_PIN,
-# FACIN_JWT_SECRET) ficam AUSENTES de propósito: sem elas o código opera em
-# modo piloto e Pix/WhatsApp simplesmente não aparecem.
+# Staging (workers.dev) — piloto, sem dado real. Cada revenda cadastra o
+# próprio Pix e WhatsApp nos Ajustes. FACIN_PIX_* e FACIN_SHOP_NAME só valem
+# para o tenant piloto `default`. Não existe mais PIN nem segredo global
+# (FACIN_OWNER_PIN/FACIN_JWT_SECRET) nem Cloudflare Access: o acesso é só
+# pelo token do dono de cada revenda.
+#
+# Segredos do Worker (wrangler secret put, nunca aqui):
+#   GOOGLE_CLIENT_ID     — login com Google (sem ele, o Google responde 503)
+#   FACIN_SUPORTE_TOKEN  — ativação manual do plano pelo suporte
+#   THELINKPAYS_SECRET   — assinatura do plano pago
 [vars]
 # Plano pago vendido no thelinkpays. A chave (THELINKPAYS_SECRET) é segredo
 # do Worker, nunca aqui.
 THELINKPAYS_URL = "https://thelinkpays.com"
 FACIN_TENANT_ID = "default"
 FACIN_SHOP_NAME = "Gás e Água Piloto"
-# Cloudflare Access (Zero Trust) — aplicação ainda NÃO EXISTE.
-# Será criada depois do deploy do staging. Até lá, o placeholder
-# abaixo conta como "Access não configurado" e o painel segue em modo
-# piloto aberto até o PIN existir. NUNCA inventar um AUD.
-CF_ACCESS_TEAM_DOMAIN = "facin.cloudflareaccess.com"
-CF_ACCESS_AUD = "00cba1b042424c297f2d910fabf5f8cc4c03e290efb9fcbba58152335502bef6"
 
 # Serve o SPA (dist/) — /p/<slug> cai no index.html via SPA fallback;
 # /api/* e /privacidade vão para o Worker primeiro.
