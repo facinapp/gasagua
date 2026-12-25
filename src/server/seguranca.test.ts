@@ -747,3 +747,34 @@ test("público: erro de formulário não conta no limite; consulta conta por rev
   assert.equal(ultimo, 429);
   assert.equal((await req("GET", `/api/public/pedidos/${codigo}?tenant=${b.tenant}&telefone=(81) 98888-7777`, undefined, ipC)).status, 404);
 });
+
+test("código: sufixo aleatório; sabendo o telefone e o próprio código não se acha o pedido do vizinho", async () => {
+  const { req, sqlite } = setup();
+  const revenda = await criarRevenda(req, "Revenda Codigo");
+  const [produto] = await produtos(req, revenda.tenant);
+  const qs = `?tenant=${revenda.tenant}`;
+  const vitima = await req("POST", `/api/public/pedidos${qs}`, pedido(produto), { "cf-connecting-ip": "203.0.113.180" });
+  assert.equal(vitima.status, 201);
+  // O atacante sabe o telefone da vítima e faz o próprio pedido logo depois.
+  const meu = await req("POST", `/api/public/pedidos${qs}`, pedido(produto, { telefone: "(81) 97777-1111" }), { "cf-connecting-ip": "203.0.113.181" });
+  const codigo = meu.body.identifier as string;
+  assert.match(codigo, /^PED-\d+-[A-HJ-NP-Z2-9]{6}$/);
+  const [, prefixo, numero, sufixo] = /^(\w+)-(\d+)-(\w+)$/.exec(codigo)!;
+  const vizinho = `${prefixo}-${Number(numero) - 1}`;
+  const ip = { "cf-connecting-ip": "203.0.113.182" };
+  for (const chute of [vizinho, `${vizinho}-${sufixo}`, `${vizinho}-AAAAAA`, `${vizinho}-${sufixo.split("").reverse().join("")}`]) {
+    const r = await req("GET", `/api/public/pedidos/${chute}${qs}&telefone=(81) 98888-7777`, undefined, ip);
+    assert.equal(r.status, 404, `${chute} achou o pedido da vítima`);
+  }
+  // O código certo com o telefone certo acha.
+  const certo = await req("GET", `/api/public/pedidos/${vitima.body.identifier}${qs}&telefone=(81) 98888-7777`, undefined, ip);
+  assert.equal(certo.status, 200);
+  // Código antigo, só com o número: o cliente é mandado falar com a revenda.
+  const cliente = sqlite.prepare("SELECT cliente_id FROM pedidos WHERE identifier = ?").get(vitima.body.identifier) as { cliente_id: number };
+  sqlite.prepare("INSERT INTO pedidos (tenant_id, identifier, cliente_id, total) VALUES (?, 'PED-77', ?, 110)").run(revenda.tenant, cliente.cliente_id);
+  const antigo = await req("GET", `/api/public/pedidos/PED-77${qs}&telefone=(81) 98888-7777`, undefined, ip);
+  assert.equal(antigo.status, 404);
+  assert.match(String(antigo.body.error), /revenda/);
+  const antigoMeus = await req("GET", `/api/public/meus-pedidos${qs}&codigo=PED-77&telefone=(81) 98888-7777`, undefined, ip);
+  assert.equal(antigoMeus.status, 404);
+});

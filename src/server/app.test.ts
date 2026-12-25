@@ -87,7 +87,7 @@ test("API: pedido público cria PED-N e baixa estoque", async () => {
   const stockAntes = await estoque(1);
   const { res, body } = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
   assert.equal(res.status, 201);
-  assert.equal(body.identifier, "PED-1");
+  assert.match(body.identifier, /^PED-1-[A-HJ-NP-Z2-9]{6}$/);
   assert.equal(body.pedido.status, "recebido");
   assert.equal(body.total, 118); // 110 + taxa 8 Boa Viagem
   const depois = await req("/api/public/produtos");
@@ -98,7 +98,7 @@ test("API: pedido público cria PED-N e baixa estoque", async () => {
   // sem endereço nem nome.
   const soTelefone = await req("/api/public/meus-pedidos?telefone=(81) 99999-8888");
   assert.equal(soTelefone.res.status, 400);
-  const meus = await req("/api/public/meus-pedidos?codigo=PED-1&telefone=(81) 99999-8888");
+  const meus = await req(`/api/public/meus-pedidos?codigo=${body.identifier}&telefone=(81) 99999-8888`);
   assert.equal(meus.body.pedidos.length, 1);
   assert.equal(meus.body.pedidos[0].endereco, undefined);
 });

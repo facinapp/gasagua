@@ -7,9 +7,10 @@
  * O gás vai até a casa do cliente: nenhuma rota daqui devolve endereço,
  * bairro, observações, nome ou telefone de cliente (nem na resposta do
  * próprio pedido: o telefone de um cliente já cadastrado não traz o nome
- * da ficha dele). O número do pedido (PED-N) é sequencial e se adivinha,
- * então acompanhar o pedido pede o código E o telefone de quem pediu; só
- * o código, ou só o telefone, não mostra nada.
+ * da ficha dele). O código do pedido tem número sequencial e um sufixo
+ * aleatório (`PED-123-K7Q2MX`, lib/identifiers.ts); acompanhar o pedido pede
+ * o código E o telefone de quem pediu; só o código, ou só o telefone, não
+ * mostra nada. Código antigo, só com o número, não se consulta mais aqui.
  *
  * Limites (core/limite.ts, `tentar`): pedido novo, LIMITE_PUBLICO por IP em
  * cada revenda (`pub:<tenant>:<ip>`), contado só depois de o pedido passar
@@ -30,6 +31,7 @@ import {
 } from "../core/limite.ts";
 import { createPedido } from "../lib/create-pedido.ts";
 import { getPedidoByIdentifier, listPedidoItens } from "../lib/pedidos.ts";
+import { codigoAntigo, codigoPublicoValido } from "../lib/identifiers.ts";
 import { carregarPedidoFila, gerarFilaParaPedido } from "../lib/lembretes.ts";
 import { buildPixPayload } from "../core/pix.ts";
 import { isValidPhoneBR, digitsOnly } from "../../shared/format.ts";
@@ -84,6 +86,11 @@ async function pedidoDoTelefone(
   if (!codigo || !isValidPhoneBR(telefoneRaw ?? "")) {
     return { error: "Informe o número do pedido e o telefone com DDD.", status: 400 };
   }
+  // Só o formato novo, com sufixo aleatório: o antigo (PED-N) se adivinha.
+  if (codigoAntigo(codigo)) {
+    return { error: "Este pedido é de antes da atualização. Para saber dele, fale com a revenda pelo WhatsApp.", status: 404 };
+  }
+  if (!codigoPublicoValido(codigo)) return { error: "Pedido não encontrado.", status: 404 };
   const pedido = await getPedidoByIdentifier(tenant, codigo) as Record<string, unknown> | null;
   if (!pedido || digitsOnly(String(pedido.cliente_phone ?? "")) !== digitsOnly(telefoneRaw)) {
     return { error: "Pedido não encontrado.", status: 404 };
@@ -200,8 +207,8 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
   }, 201);
 });
 
-// Acompanhar o pedido: código (PED-N) E telefone de quem pediu. Antes
-// bastava o código, e a resposta trazia nome, telefone, endereço e
+// Acompanhar o pedido: código (PED-N-XXXXXX) E telefone de quem pediu.
+// Antes bastava o código, e a resposta trazia nome, telefone, endereço e
 // observações — e PED-1, PED-2... se varre em segundos.
 publicRoutes.get("/api/public/pedidos/:identifier", async (c) => {
   await ensureSeeded();
