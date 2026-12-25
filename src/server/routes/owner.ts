@@ -16,7 +16,7 @@ import {
 import { createPedido } from "../lib/create-pedido.ts";
 import { carregarPedidoFila, gerarFilaParaPedido, cancelarFilaPendente } from "../lib/lembretes.ts";
 import { recorrenciaCliente } from "../lib/retencao.ts";
-import { buildPixPayload } from "../lib/pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 import { ensureSeeded } from "../seed.ts";
 import { caixaNoPeriodo, contarEntrega, diaEmSaoPaulo, painelPlano, podeCriarBairro } from "../lib/plg.ts";
 import { isValidDateBR } from "../../shared/format.ts";

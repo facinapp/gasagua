@@ -6,7 +6,7 @@ import { get, run } from "../db.ts";
 import { tenantId, slugifyTenant, isValidTenantSlug } from "../lib/tenancy.ts";
 import { verifyAccessRequest } from "../lib/access.ts";
 import { requireOwner } from "../lib/auth.ts";
-import { signOwnerToken, hashPin, verifyPin } from "../lib/owner-crypto.ts";
+import { signOwnerToken, hashPin, verifyPin } from "../core/cripto.ts";
 import { seedTenant } from "../seed.ts";
 
 export const authRoutes = new Hono();

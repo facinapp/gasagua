@@ -11,7 +11,7 @@ import { getSettings } from "../lib/settings.ts";
 import { createPedido } from "../lib/create-pedido.ts";
 import { getPedidoByIdentifier, listPedidoItens } from "../lib/pedidos.ts";
 import { carregarPedidoFila, gerarFilaParaPedido } from "../lib/lembretes.ts";
-import { buildPixPayload } from "../lib/pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 import { isValidPhoneBR, digitsOnly } from "../../shared/format.ts";
 import { ensureSeeded } from "../seed.ts";
 import { painelPlano } from "../lib/plg.ts";
