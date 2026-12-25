@@ -101,8 +101,9 @@ export function LoginView({ onReady }: { onReady: () => void }) {
     try {
       const login = await api<{ token: string; tenant: string }>("POST", "/api/owner/login", { pin });
       setToken(login.token, login.tenant);
-      await api("POST", "/api/auth/senha", { email, senha });
-      entrarCom(login.token, login.tenant);
+      // Trocar a senha derruba os tokens antigos: o servidor devolve um novo.
+      const res = await api<{ token?: string }>("POST", "/api/auth/senha", { email, senha });
+      entrarCom(res.token || login.token, login.tenant);
     } catch (err) {
       setToken(null);
       setErro(mensagemDeErro(err, "Não foi possível trocar a senha."));

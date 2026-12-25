@@ -33,6 +33,10 @@ export function AjustesView({
   const [pessoaEmail, setPessoaEmail] = useState("");
   const [pessoaSenha, setPessoaSenha] = useState("");
   const [pessoaPapel, setPessoaPapel] = useState("entregador");
+  const pessoas = useLoad(
+    () => api<{ pessoas: Array<{ id: number; nome: string; email: string; papel: string }> }>("GET", "/api/owner/pessoas"),
+    onAuth,
+  );
 
   useEffect(() => {
     if (data) {
@@ -84,7 +88,9 @@ export function AjustesView({
       return;
     }
     try {
-      await api("POST", "/api/auth/senha", { email, senha });
+      // Trocar a senha derruba os tokens antigos: o servidor devolve um novo.
+      const res = await api<{ token?: string; tenant?: string }>("POST", "/api/auth/senha", { email, senha });
+      if (res.token) setToken(res.token, res.tenant || getTenant() || undefined);
       setSenha("");
       setMsg("Senha da conta atualizada.");
     } catch (err) {
@@ -107,8 +113,23 @@ export function AjustesView({
       setPessoaSenha("");
       setMsg("Pessoa adicionada ao painel.");
       plano.reload();
+      pessoas.reload();
     } catch (err) {
       setFalha(mensagemDeErro(err, "Não foi possível adicionar a pessoa."));
+    }
+  }
+
+  async function removerPessoa(id: number, nome: string) {
+    setFalha("");
+    setMsg("");
+    if (!confirm(`Tirar ${nome} do painel? O acesso dela para na hora.`)) return;
+    try {
+      await api("DELETE", `/api/owner/pessoas/${id}`);
+      setMsg("Pessoa removida do painel.");
+      plano.reload();
+      pessoas.reload();
+    } catch (err) {
+      setFalha(mensagemDeErro(err, "Não foi possível remover a pessoa."));
     }
   }
 
@@ -218,6 +239,12 @@ export function AjustesView({
             </Card>
           ) : null}
           <h2 class="block-title">Pessoa do painel</h2>
+          {(pessoas.data?.pessoas ?? []).filter((p) => p.papel === "atendente" || p.papel === "entregador").map((p) => (
+            <div key={p.id} class="item" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <p class="item-meta">{p.nome || p.email} · {p.papel}</p>
+              <button type="button" class="btn-secondary" onClick={() => removerPessoa(p.id, p.nome || p.email)}>Remover</button>
+            </div>
+          ))}
           <p class="item-meta">Atendente ou entregador entra com o e-mail e a senha desta revenda. O grátis tem 1 pessoa. O pago inclui 3.</p>
           <Field id="pessoa-nome" label="Nome" value={pessoaNome} onInput={(e) => setPessoaNome((e.target as HTMLInputElement).value)} />
           <Field id="pessoa-email" label="E-mail" type="email" value={pessoaEmail} onInput={(e) => setPessoaEmail((e.target as HTMLInputElement).value)} />
